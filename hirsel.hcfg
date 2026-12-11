@@ -1,8 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/mime",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.5.0",
     description: Some("Internet message encoding and media types for file extensions."),
+    topics: Some(["mime", "email", "media-types", "http", "rfc5322"]),
     charge: ChargeV1,
     sources: [
         ("message.hirsel", "mime"),

@@ -1,3 +1,9 @@
+//! Internet message (MIME) encoding, mailbox validation, and media-type lookup.
+//!
+//! Builds RFC-compliant MIME messages with attachments (`Message`, `Address`,
+//! `Attachment`, `build`, `wire_bytes`), validates mailbox addresses
+//! (`validate_mailbox`), and maps file extensions to media types (`for_extension`).
+
 pub type Field: key = From | Recipient | HeaderName | HeaderValue | MessageId | Filename
 
 pub type Need: key = SmtpUtf8 | DateRange | HeaderLine | AttachmentType
