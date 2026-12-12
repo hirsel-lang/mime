@@ -194,7 +194,7 @@ fn boundary_at(prefix: String, nonce: u64) -> String {
     let mut boundary = string.from("h-")
     string.push(mut boundary, prefix)
     string.push(mut boundary, "-")
-    std.hex.push_u64(mut boundary, nonce)
+    string.push(mut boundary, "\(nonce:016x)")
     take boundary
 }
 

@@ -315,7 +315,7 @@ fn hash_bytes(mut hash: std.sha256.Sha256, b: Bytes) {
 fn digest_hex(hash: std.sha256.Sha256) -> String {
     let digest = std.sha256.finish(hash)
     let mut text = string.new()
-    std.hex.encode(mut text, bytebuf.view_inline(digest, 0, 32))
+    string.push(mut text, "\(bytebuf.view_inline(digest, 0, 32):x)")
     take text
 }
 
@@ -382,7 +382,7 @@ fn message_id(m: Message) -> Result[String, Error] {
     }
     let mut hash = std.sha256.start()
     let mut epoch = string.from("")
-    string.push_u64(mut epoch, m.date_ms)
+    string.push(mut epoch, "\(m.date_ms)")
     hash_bytes(mut hash, string.as_bytes(epoch))
     let sender = string.as_bytes(m.from.mailbox)
     hash_bytes(mut hash, sender)
