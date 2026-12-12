@@ -314,8 +314,10 @@ fn hash_bytes(mut hash: std.sha256.Sha256, b: Bytes) {
 
 fn digest_hex(hash: std.sha256.Sha256) -> String {
     let digest = std.sha256.finish(hash)
-    let mut text = string.new()
-    string.push(mut text, "\(bytebuf.view_inline(digest, 0, 32):x)")
+    let mut text = string.with_capacity(64)
+    for b in digest {
+        string.push(mut text, "\(b:02x)")
+    }
     take text
 }
 
