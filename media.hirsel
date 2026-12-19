@@ -1,0 +1,461 @@
+pub type MediaType {
+    kind: Bytes,
+    subtype: Bytes,
+    parameters: List[(Bytes, Bytes)]
+}
+
+pub type ContentDisposition {
+    kind: Bytes,
+    parameters: List[(Bytes, Bytes)]
+}
+
+pub type ParseError: key =
+    InvalidToken(u64)
+    | InvalidSeparator(u64)
+    | InvalidQuotedString(u64)
+    | DuplicateParameter(u64)
+    | InvalidContinuation(u64)
+    | InvalidExtendedValue(u64)
+    | UnsupportedCharset(u64)
+    | InvalidText(u64)
+    | InvalidWord(u64)
+    | InvalidEscape(u64)
+
+fn is_token(value: Bytes) -> bool noalloc {
+    std.http1.valid_field(value, b"")
+}
+
+fn skip_ows(text: Bytes, mut at: u64) {
+    while at < list.len(text) && whitespace(text[at]) {
+        at += 1
+    }
+}
+
+fn read_token(text: Bytes, mut at: u64) -> Result[Bytes, ParseError] {
+    let start = at
+    while at < list.len(text) && std.http1.token(text[at]) {
+        at += 1
+    }
+    if at == start {
+        return Error(InvalidToken(at))
+    }
+    Ok(clone(list.slice(text, start, at)))
+}
+
+fn lower(text: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(text))
+    for c in text {
+        list.push(mut out, std.int.to_ascii_lower(c))
+    }
+    take out
+}
+
+fn read_quoted(text: Bytes, mut at: u64) -> Result[Bytes, ParseError] {
+    at += 1
+    let mut out: Bytes = list.new()
+    while at < list.len(text) {
+        if text[at] == b'"' {
+            at += 1
+            return Ok(take out)
+        }
+        if text[at] == b'\\' {
+            at += 1
+        }
+        if at == list.len(text) || (text[at] < 32 && text[at] != 9) || text[at] == 127 {
+            return Error(InvalidQuotedString(at))
+        }
+        list.push(mut out, text[at])
+        at += 1
+    }
+    Error(InvalidQuotedString(at))
+}
+
+fn expect_byte(text: Bytes, mut at: u64, byte: u8) -> Result[(), ParseError] {
+    if at == list.len(text) || text[at] != byte {
+        return Error(InvalidSeparator(at))
+    }
+    at += 1
+    Ok(())
+}
+
+type ParameterMode: key = MediaParameters | DispositionParameters | AttachmentParameters
+
+type Piece {
+    value: Bytes,
+    encoded: bool,
+    at: u64
+}
+
+type ParameterGroup {
+    name: Bytes,
+    at: u64,
+    simple: Option[Bytes],
+    extended: Option[Piece],
+    sections: Map[u64, Piece]
+}
+
+fn attribute_char(c: u8) -> bool {
+    alnum(c) || std.list.contains(b"!#$&+-.^_`|~", c)
+}
+
+fn extended_bytes(mut out: Bytes, piece: Piece, first: bool) -> Result[Bytes, ParseError] {
+    let b = list.slice(piece.value, 0, list.len(piece.value))
+    let n = list.len(b)
+    let mut charset: Bytes = list.new()
+    let mut i: u64 = 0
+    if first {
+        let Some(end) = std.list.find_byte(b, 0, n, b'\'') else {
+            return Error(InvalidExtendedValue(piece.at))
+        }
+        let Some(lang) = std.list.find_byte(b, end + 1, n, b'\'') else {
+            return Error(InvalidExtendedValue(piece.at))
+        }
+        if end == 0 {
+            return Error(InvalidExtendedValue(piece.at))
+        }
+        for j in end + 1 .. lang {
+            if !alnum(b[j]) && b[j] != b'-' {
+                return Error(InvalidExtendedValue(piece.at + j))
+            }
+        }
+        charset = clone(list.slice(b, 0, end))
+        i = lang + 1
+    }
+    while i < n {
+        if b[i] == b'%' {
+            list.push(mut out, unhex(b, i, piece.at)?)
+            i += 3
+        } else if attribute_char(b[i]) {
+            list.push(mut out, b[i])
+            i += 1
+        } else {
+            return Error(InvalidExtendedValue(piece.at + i))
+        }
+    }
+    Ok(take charset)
+}
+
+fn resolve_group(take group: ParameterGroup) -> Result[Bytes, ParseError] {
+    let mut data: Bytes = list.new()
+    let mut charset: Bytes = list.new()
+    if let Some(piece) = group.extended {
+        charset = extended_bytes(mut data, piece, true)?
+    } else if map.len(group.sections) != 0 {
+        for i in 0u64 .. map.len(group.sections) {
+            let Some(piece) = map.get(group.sections, i) else {
+                return Error(InvalidContinuation(group.at))
+            }
+            if piece.encoded {
+                if i == 0 {
+                    charset = extended_bytes(mut data, piece, true)?
+                } else {
+                    if list.len(charset) == 0 {
+                        return Error(InvalidContinuation(piece.at))
+                    }
+                    let _ = extended_bytes(mut data, piece, false)?
+                }
+            } else {
+                list.append(mut data, piece.value)
+            }
+        }
+    } else {
+        let ParameterGroup(
+            name: _,
+            at: pos,
+            simple: take fallback,
+            extended: _,
+            sections: _,
+        ) = take group
+        let Some(take simple) = take fallback else {
+            return Error(InvalidContinuation(pos))
+        }
+        return Ok(take simple)
+    }
+    if list.len(charset) == 0 {
+        return Ok(take data)
+    }
+    let decoded = decode_charset(charset, take data, group.at)?
+    if !std.http1.valid_field(group.name, decoded) {
+        return Error(InvalidText(group.at))
+    }
+    Ok(take decoded)
+}
+
+fn add_piece(
+    mut group: ParameterGroup,
+    suffix: Bytes,
+    take piece: Piece,
+    start: u64,
+) -> Result[(), ParseError] {
+    let n = list.len(suffix)
+    if n == 0 {
+        if let Some(_) = group.simple {
+            return Error(DuplicateParameter(start))
+        }
+        let Piece(value: take value, encoded: _, at: _) = take piece
+        group.simple = Some(take value)
+        return Ok(())
+    }
+    if group.name == b"boundary" || group.name == b"charset" {
+        return Error(InvalidExtendedValue(start))
+    }
+    if let Some(_) = group.extended {
+        return Error(DuplicateParameter(start))
+    }
+    if n == 1 {
+        if map.len(group.sections) != 0 {
+            return Error(InvalidContinuation(start))
+        }
+        group.extended = Some(take piece)
+        return Ok(())
+    }
+    let end = if piece.encoded {
+        n - 1
+    } else {
+        n
+    }
+    if end == 1 || (end > 2 && suffix[1] == b'0') {
+        return Error(InvalidContinuation(start))
+    }
+    let index = std.int.parse_decimal_span(suffix, 1, end, 18446744073709551615)
+        ?=> |_| InvalidContinuation(start)
+    if map.contains(group.sections, index) {
+        return Error(DuplicateParameter(start))
+    }
+    map.insert(mut group.sections, index, take piece)
+    Ok(())
+}
+
+fn read_parameters(
+    text: Bytes,
+    mut at: u64,
+    mode: ParameterMode,
+) -> Result[List[(Bytes, Bytes)], ParseError] {
+    let n = list.len(text)
+    let mut indices: Map[Bytes, u64] = map.new()
+    let mut groups: List[ParameterGroup] = list.new()
+    skip_ows(text, mut at)
+    while at < n {
+        expect_byte(text, mut at, b';')?
+        skip_ows(text, mut at)
+        if mode == MediaParameters && (at == n || text[at] == b';') {
+            continue
+        }
+        let start = at
+        let key = lower(read_token(text, mut at)?)
+        let size = list.len(key)
+        let star = if mode == AttachmentParameters {
+            size
+        } else {
+            match std.list.find_byte(key, 0, size, b'*') {
+                Some(i) => clone(i),
+                None => size,
+            }
+        }
+        if star == 0 {
+            return Error(InvalidToken(start))
+        }
+        let name = list.slice(key, 0, star)
+        let encoded = star < size && key[size - 1] == b'*'
+        skip_ows(text, mut at)
+        expect_byte(text, mut at, b'=')?
+        skip_ows(text, mut at)
+        let pos = at
+        let value = if at < n && text[at] == b'"' {
+            if encoded {
+                return Error(InvalidExtendedValue(at))
+            }
+            read_quoted(text, mut at)?
+        } else {
+            read_token(text, mut at)?
+        }
+        let index: u64 = match map.get(indices, name) {
+            Some(i) => clone(i),
+            None => {
+                let i = list.len(groups)
+                map.insert(mut indices, clone(name), i)
+                list.push(
+                    mut groups,
+                    ParameterGroup(
+                        name: clone(name),
+                        at: start,
+                        simple: None,
+                        extended: None,
+                        sections: map.new(),
+                    ),
+                )
+                i
+            },
+        }
+        add_piece(
+            mut groups[index],
+            list.slice(key, star, size),
+            Piece(value: take value, encoded, at: pos),
+            start,
+        )?
+        skip_ows(text, mut at)
+    }
+    let mut out: List[(Bytes, Bytes)] = list.new()
+    for take group in take groups {
+        let name = clone(group.name)
+        let value = resolve_group(take group)?
+        list.push(mut out, (take name, take value))
+    }
+    Ok(take out)
+}
+
+fn media_field(text: Bytes, mode: ParameterMode) -> Result[MediaType, ParseError] {
+    let mut at: u64 = 0
+    skip_ows(text, mut at)
+    let kind = lower(read_token(text, mut at)?)
+    expect_byte(text, mut at, b'/')?
+    let subtype = lower(read_token(text, mut at)?)
+    let parameters = read_parameters(text, mut at, mode)?
+    Ok(MediaType(kind: take kind, subtype: take subtype, parameters: take parameters))
+}
+
+pub fn parse_media_type(text: Bytes) -> Result[MediaType, ParseError] {
+    media_field(text, MediaParameters)
+}
+
+pub fn parse_content_disposition(text: Bytes) -> Result[ContentDisposition, ParseError] {
+    let mut at: u64 = 0
+    skip_ows(text, mut at)
+    let kind = lower(read_token(text, mut at)?)
+    let parameters = read_parameters(text, mut at, DispositionParameters)?
+    Ok(ContentDisposition(kind: take kind, parameters: take parameters))
+}
+
+pub fn matches_essence(m: MediaType, essence: Bytes) -> bool {
+    let n = list.len(essence)
+    let Some(i) = std.list.find_byte(essence, 0, n, b'/') else {
+        return false
+    }
+    std.http1.equal_ascii(m.kind, list.slice(essence, 0, i))
+        && std.http1.equal_ascii(m.subtype, list.slice(essence, i + 1, n))
+}
+
+pub fn parameter(fields: List[(Bytes, Bytes)], name: Bytes) -> Option[View[Bytes]] in fields {
+    for (key, value) in fields {
+        if std.http1.equal_ascii(key, name) {
+            return Some(list.slice(value, 0, list.len(value)))
+        }
+    }
+    None
+}
+
+fn write_extended(mut out: Buffer, value: Bytes) -> Result[(), Error] {
+    put(mut out, b"*=UTF-8''")?
+    for c in value {
+        if attribute_char(c) {
+            byte(mut out, c)?
+        } else {
+            let (hi, lo) = std.hex.encode_byte(c, true)
+            byte(mut out, b'%')?
+            byte(mut out, hi)?
+            byte(mut out, lo)?
+        }
+    }
+    Ok(())
+}
+
+fn format_parameters(
+    mut out: Buffer,
+    fields: List[(Bytes, Bytes)],
+    form: bool,
+) -> Result[(), ParseError] {
+    let mut names: Map[Bytes, ()] = map.new()
+    for (key, value) in fields {
+        let at = list.len(out.data)
+        if !is_token(key) || std.list.contains(key, b'*') {
+            return Error(InvalidToken(at))
+        }
+        if !std.http1.valid_field(key, value) {
+            return Error(InvalidText(at))
+        }
+        let name = lower(key)
+        if map.contains(names, name) {
+            return Error(DuplicateParameter(at))
+        }
+        map.insert(mut names, clone(name), ())
+        list.append(mut out.data, b"; ")
+        list.append(mut out.data, name)
+        if has_high_bytes(value) && !form {
+            if name == b"charset" || name == b"boundary" || !string.is_utf8(value) {
+                return Error(InvalidExtendedValue(at))
+            }
+            write_extended(mut out, value) ?=> |_| InvalidText(at)
+        } else {
+            list.push(mut out.data, b'=')
+            if is_token(value) && !form {
+                list.append(mut out.data, value)
+            } else {
+                quoted(mut out, value) ?=> |_| InvalidText(at)
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn format_media_type(m: MediaType) -> Result[Bytes, ParseError] {
+    if !is_token(m.kind) || !is_token(m.subtype) {
+        return Error(InvalidToken(0))
+    }
+    let mut out = buffer(18446744073709551615)
+    out.data = lower(m.kind)
+    list.push(mut out.data, b'/')
+    list.append(mut out.data, lower(m.subtype))
+    format_parameters(mut out, m.parameters, false)?
+    Ok(finish_buffer(take out))
+}
+
+pub fn format_content_disposition(d: ContentDisposition) -> Result[Bytes, ParseError] {
+    if !is_token(d.kind) {
+        return Error(InvalidToken(0))
+    }
+    let mut out = buffer(18446744073709551615)
+    out.data = lower(d.kind)
+    let form = out.data == b"form-data"
+    format_parameters(mut out, d.parameters, form)?
+    Ok(finish_buffer(take out))
+}
+
+/// Strip directory components and refuse ambiguous or reserved basenames.
+pub fn safe_filename(filename: Bytes) -> Option[Bytes] {
+    let mut start: u64 = 0
+    let n = list.len(filename)
+    for i in 0u64 .. n {
+        if filename[i] == b'/' || filename[i] == b'\\' {
+            start = i + 1
+        }
+    }
+    if start == n || filename[n - 1] == b'.' || filename[n - 1] == b' ' {
+        return None
+    }
+    let name = list.slice(filename, start, n)
+    if !string.is_utf8(name) {
+        return None
+    }
+    for c in name {
+        if c < 32 || c == 127 || std.list.contains(b":*?\"<>|", c) {
+            return None
+        }
+    }
+    let end = match std.list.find_byte(name, 0, list.len(name), b'.') {
+        Some(i) => clone(i),
+        None => list.len(name),
+    }
+    let stem = lower(std.http1.trim_ows(list.slice(name, 0, end)))
+    if stem == b"con"
+        || stem == b"prn"
+        || stem == b"aux"
+        || stem == b"nul"
+        || (
+            list.len(stem) == 4
+                && (std.list.starts_with(stem, b"com") || std.list.starts_with(stem, b"lpt"))
+                && std.int.is_ascii_digit(stem[3])
+        ) {
+        return None
+    }
+    Some(clone(name))
+}

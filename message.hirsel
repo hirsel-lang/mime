@@ -119,7 +119,7 @@ fn checked_value(b: Bytes, field: Field) -> Result[(), Error] {
     Ok(())
 }
 
-fn whitespace(b: u8) -> bool {
+fn whitespace(b: u8) -> bool noalloc {
     b == 32 || b == 9
 }
 
@@ -443,4 +443,9 @@ fn extra_headers(mut out: Buffer, values: List[(String, String)]) -> Result[(), 
         header(mut out, b, v)?
     }
     Ok(())
+}
+
+fn finish_buffer(take out: Buffer) -> Bytes {
+    let Buffer(data: take data, limit: _) = take out
+    take data
 }

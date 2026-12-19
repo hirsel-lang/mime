@@ -45,29 +45,7 @@ fn text_data(mut out: Buffer, b: Bytes, qp: bool) -> Result[(), Error] {
             None => end,
         }
         if qp {
-            let mut width: u64 = 0
-            for i in at .. line_end {
-                let x = b[i]
-                let plain = x >= 33 && x <= 126 && x != b'='
-                let count: u64 = if plain {
-                    1
-                } else {
-                    3
-                }
-                if width + count > 75 {
-                    put(mut out, b"=\r\n")?
-                    width = 0
-                }
-                if plain {
-                    byte(mut out, x)?
-                } else {
-                    let (hi, lo) = std.hex.encode_byte(x, true)
-                    byte(mut out, b'=')?
-                    byte(mut out, hi)?
-                    byte(mut out, lo)?
-                }
-                width += count
-            }
+            qp_line(mut out, list.slice(b, at, line_end))?
         } else {
             put(mut out, list.slice(b, at, line_end))?
         }
@@ -113,7 +91,7 @@ fn text_part(kind: String, text: String, allow: bool, limit: u64) -> Result[Part
 fn valid_media_type(s: String) -> Result[(), Error] {
     let b = string.as_bytes(s)
     checked_value(b, HeaderValue)?
-    let parsed = std.media_type.parse(b) ?=> |_| Unsupported(AttachmentType)
+    let parsed = media_field(b, AttachmentParameters) ?=> |_| Unsupported(AttachmentType)
     if parsed.kind == b"multipart" || parsed.kind == b"message" {
         return Error(Unsupported(AttachmentType))
     }
@@ -125,19 +103,8 @@ fn disposition(a: Attachment, limit: u64) -> Result[String, Error] {
     checked_value(b, Filename)?
     let mut out = buffer(limit)
     if has_high_bytes(b) {
-        put(mut out, b"attachment; filename*=UTF-8''")?
-        for x in b {
-            if std.int.is_ascii_alpha(x)
-                || std.int.is_ascii_digit(x)
-                || std.list.contains(b"!#$&+-.^_`|~", x) {
-                byte(mut out, x)?
-            } else {
-                let (hi, lo) = std.hex.encode_byte(x, true)
-                byte(mut out, b'%')?
-                byte(mut out, hi)?
-                byte(mut out, lo)?
-            }
-        }
+        put(mut out, b"attachment; filename")?
+        write_extended(mut out, b)?
     } else {
         put(mut out, b"attachment; filename=")?
         quoted(mut out, b)?

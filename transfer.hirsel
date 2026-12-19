@@ -1,0 +1,172 @@
+fn unhex(b: Bytes, i: u64, base: u64) -> Result[u8, ParseError] {
+    if list.len(b) - i < 3 {
+        return Error(InvalidEscape(base + i))
+    }
+    let hi = std.hex.digit(b[i + 1])
+    let lo = std.hex.digit(b[i + 2])
+    if hi > 15 || lo > 15 {
+        return Error(InvalidEscape(base + i))
+    }
+    Ok(hi * 16 + lo)
+}
+
+fn decode_charset(charset: Bytes, take data: Bytes, at: u64) -> Result[Bytes, ParseError] {
+    if std.http1.equal_ascii(charset, b"iso-8859-1") {
+        let mut s = string.from("")
+        for c in data {
+            string.push_char(mut s, option.unwrap(char.from_u32(int.widen(c))))
+        }
+        return Ok(string.into_bytes(take s))
+    }
+    if std.http1.equal_ascii(charset, b"us-ascii") {
+        if has_high_bytes(data) {
+            return Error(InvalidText(at))
+        }
+    } else if std.http1.equal_ascii(charset, b"utf-8") {
+        if !string.is_utf8(data) {
+            return Error(InvalidText(at))
+        }
+    } else {
+        return Error(UnsupportedCharset(at))
+    }
+    Ok(take data)
+}
+
+/// Decode exactly one encoded-word, returning validated UTF-8.
+pub fn decode_header_word(word: Bytes) -> Result[String, ParseError] {
+    let n = list.len(word)
+    if n < 9
+        || n > 75
+        || !std.list.starts_with(word, b"=?")
+        || !std.list.starts_with_at(word, n - 2, b"?=") {
+        return Error(InvalidWord(0))
+    }
+    let Some(end) = std.list.find_byte(word, 2, n - 2, b'?') else {
+        return Error(InvalidWord(2))
+    }
+    let charset = list.slice(word, 2, end)
+    let start = end + 3
+    if !is_token(charset) || start >= n - 2 || word[end + 2] != b'?' {
+        return Error(InvalidWord(end))
+    }
+    let text = list.slice(word, start, n - 2)
+    let mut out: Bytes = list.new()
+    match std.int.to_ascii_lower(word[end + 1]) {
+        b'b' => {
+            if !std.base64.decode(mut out, text) {
+                return Error(InvalidWord(start))
+            }
+        },
+        b'q' => {
+            let mut i: u64 = 0
+            while i < list.len(text) {
+                let c = text[i]
+                if c == b'=' {
+                    list.push(mut out, unhex(text, i, start)?)
+                    i += 3
+                } else {
+                    if c < 33 || c > 126 || c == b'?' {
+                        return Error(InvalidWord(start + i))
+                    }
+                    list.push(
+                        mut out,
+                        if c == b'_' {
+                            b' '
+                        } else {
+                            c
+                        },
+                    )
+                    i += 1
+                }
+            }
+        },
+        _ => {
+            return Error(InvalidWord(end + 1))
+        },
+    }
+    let decoded = decode_charset(charset, take out, 2)?
+    if !std.http1.valid_field(b"x", decoded) {
+        return Error(InvalidText(start))
+    }
+    let s = string.from_utf8(take decoded) ?=> |_| InvalidText(start)
+    Ok(take s)
+}
+
+pub fn decode_quoted_printable(b: Bytes) -> Result[Bytes, ParseError] {
+    let mut out: Bytes = list.new()
+    let mut start: u64 = 0
+    let n = list.len(b)
+    while start < n {
+        let lf = match std.list.find_byte(b, start, n, b'\n') {
+            Some(i) => i,
+            None => n,
+        }
+        let line = if lf < n && lf > start && b[lf - 1] == b'\r' {
+            lf - 1
+        } else {
+            lf
+        }
+        let mut end = line
+        while end > start && whitespace(b[end - 1]) {
+            end -= 1
+        }
+        let soft = lf < n && end > start && b[end - 1] == b'='
+        if soft {
+            end -= 1
+        }
+        let mut i = start
+        while i < end {
+            if b[i] == b'=' {
+                list.push(mut out, unhex(list.slice(b, 0, end), i, 0)?)
+                i += 3
+            } else {
+                if (b[i] < 32 && b[i] != 9) || b[i] > 126 {
+                    return Error(InvalidText(i))
+                }
+                list.push(mut out, b[i])
+                i += 1
+            }
+        }
+        if lf == n {
+            break
+        }
+        if !soft {
+            list.append(mut out, list.slice(b, line, lf + 1))
+        }
+        start = lf + 1
+    }
+    Ok(take out)
+}
+
+fn qp_line(mut out: Buffer, b: Bytes) -> Result[(), Error] {
+    let mut width: u64 = 0
+    for x in b {
+        let plain = x >= 33 && x <= 126 && x != b'='
+        let count: u64 = if plain {
+            1
+        } else {
+            3
+        }
+        if width + count > 75 {
+            put(mut out, b"=\r\n")?
+            width = 0
+        }
+        if plain {
+            byte(mut out, x)?
+        } else {
+            let (hi, lo) = std.hex.encode_byte(x, true)
+            byte(mut out, b'=')?
+            byte(mut out, hi)?
+            byte(mut out, lo)?
+        }
+        width += count
+    }
+    Ok(())
+}
+
+/// Binary mode preserves every byte, including standalone CR and LF.
+pub fn encode_quoted_printable(b: Bytes, limit: u64) -> Result[Bytes, Error] {
+    let mut out = buffer(limit)
+    qp_line(mut out, b)?
+    Ok(finish_buffer(take out))
+}

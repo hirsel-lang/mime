@@ -1,0 +1,507 @@
+pub type MultipartLimits: key {
+    max_total_bytes: u64,
+    max_parts: u64,
+    max_header_bytes: u64,
+    max_part_bytes: u64
+}
+
+pub type MultipartError: key =
+    MissingBoundary
+    | InvalidBoundary
+    | BoundaryTooLong
+    | InvalidMultipartType
+    | MissingFinalBoundary
+    | MultipartTotalLimit
+    | MultipartPartLimit
+    | MultipartHeaderLimit
+    | TooManyParts
+    | InvalidPartHeaders
+    | DuplicateHeader
+    | InvalidDisposition
+    | BoundaryCollision
+
+pub type MultipartPart {
+    headers: List[(Bytes, Bytes)],
+    body: Bytes
+}
+
+pub fn part_header(part: MultipartPart, name: Bytes) -> Option[View[Bytes]] in part {
+    parameter(part.headers, name)
+}
+
+pub fn part_disposition(part: MultipartPart) -> Result[ContentDisposition, MultipartError] {
+    let Some(value) = part_header(part, b"content-disposition") else {
+        return Error(InvalidDisposition)
+    }
+    let d = parse_content_disposition(value) ?=> |_| InvalidDisposition
+    Ok(take d)
+}
+
+fn check_form(part: MultipartPart) -> Result[(), MultipartError] {
+    let d = part_disposition(part)?
+    if d.kind != b"form-data" {
+        return Error(InvalidDisposition)
+    }
+    let Some(_) = parameter(d.parameters, b"name") else {
+        return Error(InvalidDisposition)
+    }
+    Ok(())
+}
+
+type MultipartPhase: key = FormPreamble | FormHeaders | FormBody | FormClosed
+
+type MultipartTail: key =
+    FormLine
+    | FormPrefix(u64)
+    | FormSuffix
+    | FormDash
+    | FormPadding(bool)
+    | FormCR(bool)
+
+fn check_boundary(b: Bytes) -> Result[(), MultipartError] noalloc {
+    let n = list.len(b)
+    if n == 0 {
+        return Error(MissingBoundary)
+    }
+    if n > 70 {
+        return Error(BoundaryTooLong)
+    }
+    if b[n - 1] == b' ' {
+        return Error(InvalidBoundary)
+    }
+    for ch in b {
+        if !form_boundary_char(ch) {
+            return Error(InvalidBoundary)
+        }
+    }
+    Ok(())
+}
+
+fn form_boundary_char(ch: u8) -> bool noalloc {
+    ch >= b'A' && ch <= b'Z'
+        || ch >= b'a' && ch <= b'z'
+        || std.int.is_ascii_digit(ch)
+        || ch == b' '
+        || ch == b'\''
+        || ch == b'('
+        || ch == b')'
+        || ch == b'+'
+        || ch == b'_'
+        || ch == b','
+        || ch == b'-'
+        || ch == b'.'
+        || ch == b'/'
+        || ch == b':'
+        || ch == b'='
+        || ch == b'?'
+}
+
+fn form_tail(delimiter: Bytes, previous: MultipartTail, byte: u8) -> MultipartTail noalloc {
+    match previous {
+        FormPrefix(i) => {
+            if byte != delimiter[i] {
+                FormLine
+            } else if i + 1 == list.len(delimiter) {
+                FormSuffix
+            } else {
+                FormPrefix(i + 1)
+            }
+        },
+        FormSuffix => if byte == b'-' {
+            FormDash
+        } else {
+            form_padding(false, byte)
+        },
+        FormDash => if byte == b'-' {
+            FormPadding(true)
+        } else {
+            FormLine
+        },
+        FormPadding(close) => form_padding(close, byte),
+        _ => FormLine,
+    }
+}
+
+fn form_padding(close: bool, byte: u8) -> MultipartTail noalloc {
+    if whitespace(byte) {
+        FormPadding(close)
+    } else if byte == b'\r' {
+        FormCR(close)
+    } else {
+        FormLine
+    }
+}
+
+pub opaque type Multipart {
+    delimiter: Bytes,
+    limits: MultipartLimits,
+    form: bool,
+    total: u64,
+    count: u64,
+    phase: MultipartPhase,
+    tail: MultipartTail,
+    previous_cr: bool,
+    body_bytes: u64,
+    body_end: u64,
+    header_bytes: u64,
+    line: Bytes,
+    part: MultipartPart,
+    fault: Option[MultipartError]
+}
+
+fn empty_part() -> MultipartPart {
+    MultipartPart(headers: list.new(), body: list.new())
+}
+
+fn delimiter(boundary: Bytes) -> Result[Bytes, MultipartError] {
+    check_boundary(boundary)?
+    let mut marker: Bytes = b"--"
+    list.append(mut marker, boundary)
+    Ok(take marker)
+}
+
+pub fn multipart_reader(
+    boundary: Bytes,
+    limits: MultipartLimits,
+) -> Result[Multipart, MultipartError] {
+    Ok(Multipart(
+        delimiter: delimiter(boundary)?,
+        limits,
+        form: false,
+        total: 0,
+        count: 0,
+        phase: FormPreamble,
+        tail: FormPrefix(0),
+        previous_cr: false,
+        body_bytes: 0,
+        body_end: 0,
+        header_bytes: 0,
+        line: list.new(),
+        part: empty_part(),
+        fault: None,
+    ))
+}
+
+/// Parse a Content-Type and require named dispositions on multipart/form-data parts.
+pub fn multipart_from_content_type(
+    text: Bytes,
+    limits: MultipartLimits,
+) -> Result[Multipart, MultipartError] {
+    let media = parse_media_type(text) ?=> |_| InvalidMultipartType
+    if media.kind != b"multipart" {
+        return Error(InvalidMultipartType)
+    }
+    let Some(boundary) = parameter(media.parameters, b"boundary") else {
+        return Error(MissingBoundary)
+    }
+    let mut reader = multipart_reader(boundary, limits)?
+    reader.form = media.subtype == b"form-data"
+    Ok(take reader)
+}
+
+fn singleton(name: Bytes) -> bool {
+    std.http1.equal_ascii(name, b"content-type")
+        || std.http1.equal_ascii(name, b"content-disposition")
+        || std.http1.equal_ascii(name, b"content-transfer-encoding")
+        || std.http1.equal_ascii(name, b"content-length")
+        || std.http1.equal_ascii(name, b"content-id")
+}
+
+fn header_line(mut reader: Multipart, line: Bytes) -> Result[(), MultipartError] {
+    let n = list.len(line)
+    if n == 0 {
+        if reader.form {
+            check_form(reader.part)?
+        }
+        reader.phase = FormBody
+        reader.tail = FormPrefix(0)
+        return Ok(())
+    }
+    if whitespace(line[0]) {
+        let count = list.len(reader.part.headers)
+        if count == 0 || !std.http1.valid_field(b"x", line) {
+            return Error(InvalidPartHeaders)
+        }
+        list.push(mut reader.part.headers[count - 1].1, b' ')
+        list.append(mut reader.part.headers[count - 1].1, std.http1.trim_ows(line))
+        return Ok(())
+    }
+    let Some(colon) = std.list.find_byte(line, 0, n, b':') else {
+        return Error(InvalidPartHeaders)
+    }
+    let key = list.slice(line, 0, colon)
+    let value = std.http1.trim_ows(list.slice(line, colon + 1, n))
+    if !std.http1.valid_field(key, value) {
+        return Error(InvalidPartHeaders)
+    }
+    if singleton(key) {
+        if let Some(_) = part_header(reader.part, key) {
+            return Error(DuplicateHeader)
+        }
+    }
+    list.push(mut reader.part.headers, (clone(key), clone(value)))
+    Ok(())
+}
+
+fn read_header(mut reader: Multipart, c: u8) -> Result[(), MultipartError] {
+    if reader.header_bytes == reader.limits.max_header_bytes {
+        return Error(MultipartHeaderLimit)
+    }
+    reader.header_bytes += 1
+    if c != b'\n' {
+        list.push(mut reader.line, c)
+        return Ok(())
+    }
+    let line = replace(mut reader.line, list.new())
+    let n = list.len(line)
+    let end = if n > 0 && line[n - 1] == b'\r' {
+        n - 1
+    } else {
+        n
+    }
+    header_line(mut reader, list.slice(line, 0, end))
+}
+
+fn complete_line(
+    mut reader: Multipart,
+    close: bool,
+    on_part: scoped fn(MultipartPart),
+) -> Result[(), MultipartError] {
+    if reader.phase == FormBody {
+        list.truncate(mut reader.part.body, reader.body_end)
+        on_part(reader.part)
+        reader.part = empty_part()
+    }
+    if close {
+        reader.phase = FormClosed
+        return Ok(())
+    }
+    if reader.count == reader.limits.max_parts {
+        return Error(TooManyParts)
+    }
+    reader.count += 1
+    reader.phase = FormHeaders
+    reader.header_bytes = 0
+    reader.body_bytes = 0
+    reader.body_end = 0
+    reader.previous_cr = false
+    Ok(())
+}
+
+fn read_byte(
+    mut reader: Multipart,
+    c: u8,
+    on_part: scoped fn(MultipartPart),
+) -> Result[(), MultipartError] {
+    if reader.phase == FormClosed {
+        return Ok(())
+    }
+    if reader.phase == FormHeaders {
+        return read_header(mut reader, c)
+    }
+    let body = reader.phase == FormBody
+    if c == b'\n' {
+        match reader.tail {
+            FormSuffix => {
+                return complete_line(mut reader, false, on_part)
+            },
+            FormPadding(close) => {
+                return complete_line(mut reader, close, on_part)
+            },
+            FormCR(close) => {
+                return complete_line(mut reader, close, on_part)
+            },
+            _ => (),
+        }
+        reader.tail = FormPrefix(0)
+        if body {
+            reader.body_end = if reader.previous_cr {
+                reader.body_bytes - 1
+            } else {
+                reader.body_bytes
+            }
+        }
+    } else {
+        reader.tail = form_tail(reader.delimiter, reader.tail, c)
+    }
+    reader.previous_cr = c == b'\r'
+    if body {
+        // A delimiter and its transport padding are speculative until LF or EOF.
+        // Count all bytes but never retain more than the body budget.
+        if reader.body_bytes < reader.limits.max_part_bytes {
+            list.push(mut reader.part.body, c)
+        }
+        reader.body_bytes += 1
+        let confirmed = if reader.tail != FormLine {
+            reader.body_end
+        } else if reader.previous_cr {
+            reader.body_bytes - 1
+        } else {
+            reader.body_bytes
+        }
+        if confirmed > reader.limits.max_part_bytes {
+            return Error(MultipartPartLimit)
+        }
+    }
+    Ok(())
+}
+
+/// Delivers complete parts in wire order. Failure is sticky and does not retract callbacks.
+pub fn multipart_feed(
+    mut reader: Multipart,
+    block: Bytes,
+    on_part: scoped fn(MultipartPart),
+) -> Result[(), MultipartError] {
+    if let Some(e) = reader.fault {
+        return Error(e)
+    }
+    if list.len(block) > reader.limits.max_total_bytes - reader.total {
+        reader.fault = Some(MultipartTotalLimit)
+        return Error(MultipartTotalLimit)
+    }
+    reader.total += list.len(block)
+    for c in block {
+        if let Error(e) = read_byte(mut reader, c, on_part) {
+            reader.fault = Some(e)
+            return Error(e)
+        }
+    }
+    Ok(())
+}
+
+pub fn multipart_finish(
+    take reader: Multipart,
+    on_part: scoped fn(MultipartPart),
+) -> Result[(), MultipartError] {
+    if let Some(e) = reader.fault {
+        return Error(e)
+    }
+    if reader.phase == FormClosed {
+        return Ok(())
+    }
+    if reader.tail == FormPadding(true) && reader.phase != FormHeaders {
+        let mut state = take reader
+        return complete_line(mut state, true, on_part)
+    }
+    Error(MissingFinalBoundary)
+}
+
+pub fn parse_multipart(
+    text: Bytes,
+    body: Bytes,
+    limits: MultipartLimits,
+) -> Result[List[MultipartPart], MultipartError] {
+    let mut reader = multipart_from_content_type(text, limits)?
+    let mut parts: List[MultipartPart] = list.new()
+    let accept = scoped fn(part: MultipartPart) {
+        list.push(mut parts, clone(part))
+    }
+    multipart_feed(mut reader, body, accept)?
+    multipart_finish(take reader, accept)?
+    Ok(take parts)
+}
+
+pub fn nested_parts(
+    part: MultipartPart,
+    limits: MultipartLimits,
+) -> Result[List[MultipartPart], MultipartError] {
+    let Some(text) = part_header(part, b"content-type") else {
+        return Error(InvalidMultipartType)
+    }
+    parse_multipart(text, part.body, limits)
+}
+
+fn collides(body: Bytes, marker: Bytes) -> bool {
+    let mut at: u64 = 0
+    while at < list.len(body) {
+        if std.list.starts_with_at(body, at, marker) {
+            return true
+        }
+        let Some(i) = std.list.find_byte(body, at, list.len(body), b'\n') else {
+            break
+        }
+        at = i + 1
+    }
+    false
+}
+
+fn write_headers(mut out: Buffer, part: MultipartPart, limit: u64) -> Result[(), MultipartError] {
+    let start = list.len(out.data)
+    let mut seen: Map[Bytes, ()] = map.new()
+    for (name, value) in part.headers {
+        if !std.http1.valid_field(name, value) {
+            return Error(InvalidPartHeaders)
+        }
+        if singleton(name) {
+            let key = lower(name)
+            if map.contains(seen, key) {
+                return Error(DuplicateHeader)
+            }
+            map.insert(mut seen, take key, ())
+        }
+        if list.len(out.data) - start + list.len(name) + list.len(value) + 4 > limit {
+            return Error(MultipartHeaderLimit)
+        }
+        put(mut out, name) ?=> |_| MultipartTotalLimit
+        put(mut out, b": ") ?=> |_| MultipartTotalLimit
+        put(mut out, value) ?=> |_| MultipartTotalLimit
+        put(mut out, b"\r\n") ?=> |_| MultipartTotalLimit
+    }
+    if list.len(out.data) - start + 2 > limit {
+        return Error(MultipartHeaderLimit)
+    }
+    put(mut out, b"\r\n") ?=> |_| MultipartTotalLimit
+    Ok(())
+}
+
+/// Emits canonical CRLF framing, preserving part, header and payload order.
+pub fn format_multipart(
+    boundary: Bytes,
+    parts: List[MultipartPart],
+    limits: MultipartLimits,
+) -> Result[Bytes, MultipartError] {
+    let marker = delimiter(boundary)?
+    if list.len(parts) > limits.max_parts {
+        return Error(TooManyParts)
+    }
+    let mut out = buffer(limits.max_total_bytes)
+    for part in parts {
+        if list.len(part.body) > limits.max_part_bytes {
+            return Error(MultipartPartLimit)
+        }
+        if collides(part.body, marker) {
+            return Error(BoundaryCollision)
+        }
+        put(mut out, marker) ?=> |_| MultipartTotalLimit
+        put(mut out, b"\r\n") ?=> |_| MultipartTotalLimit
+        write_headers(mut out, part, limits.max_header_bytes)?
+        put(mut out, part.body) ?=> |_| MultipartTotalLimit
+        put(mut out, b"\r\n") ?=> |_| MultipartTotalLimit
+    }
+    put(mut out, marker) ?=> |_| MultipartTotalLimit
+    put(mut out, b"--\r\n") ?=> |_| MultipartTotalLimit
+    Ok(finish_buffer(take out))
+}
+
+/// Build a named RFC 7578 part, escaping its disposition and validating optional metadata.
+pub fn form_part(
+    name: Bytes,
+    filename: Option[Bytes],
+    content: Option[MediaType],
+    take body: Bytes,
+) -> Result[MultipartPart, MultipartError] {
+    let mut fields: List[(Bytes, Bytes)] = list.new()
+    list.push(mut fields, (b"name", clone(name)))
+    if let Some(file) = filename {
+        list.push(mut fields, (b"filename", clone(file)))
+    }
+    let d = ContentDisposition(kind: b"form-data", parameters: take fields)
+    let value = format_content_disposition(d) ?=> |_| InvalidDisposition
+    let mut headers: List[(Bytes, Bytes)] = list.new()
+    list.push(mut headers, (b"Content-Disposition", take value))
+    if let Some(media) = content {
+        let field = format_media_type(media) ?=> |_| InvalidPartHeaders
+        list.push(mut headers, (b"Content-Type", take field))
+    }
+    Ok(MultipartPart(headers: take headers, body: take body))
+}

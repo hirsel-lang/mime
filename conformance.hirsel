@@ -1,0 +1,264 @@
+fn has_value(fields: List[(Bytes, Bytes)], name: Bytes, expected: Bytes) -> bool {
+    match parameter(fields, name) {
+        Some(value) => value == expected,
+        None => false,
+    }
+}
+
+@test
+pub fn media_parameters_unquote_and_reassemble_before_utf8_validation() -> Result[(), String] {
+    let media = parse_media_type(
+        b" Text/PLAIN ; Charset = UTF-8 ; note=\"A; \\\"b\\\" \\\\\"; empty=\"\"; ",
+    )
+        ?=> |_| "quoted media"
+    if !matches_essence(media, b"TEXT/plain")
+        || matches_essence(media, b"text/pla")
+        || matches_essence(media, b"text/plain; foo=x")
+        || !has_value(media.parameters, b"CHARSET", b"UTF-8")
+        || !has_value(media.parameters, b"note", b"A; \"b\" \\")
+        || !has_value(media.parameters, b"empty", b"") {
+        return Error("essence or quoted-pair mismatch")
+    }
+    let wire = format_media_type(media) ?=> |_| "media format"
+    if wire != b"text/plain; charset=UTF-8; note=\"A; \\\"b\\\" \\\\\"; empty=\"\"" {
+        return Error("noncanonical media")
+    }
+    for (
+        field,
+        key,
+        expected,
+    ) in [
+        (
+            b"application/x-stuff; title*=us-ascii'en-us'This%20is%20%2A%2A%2Afun%2A%2A%2A",
+            b"title",
+            b"This is ***fun***",
+        ),
+        (
+            b"message/external-body; access-type=URL; URL*0=\"ftp://\"; URL*1=\"cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar\"",
+            b"url",
+            b"ftp://cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar",
+        ),
+        (
+            b"application/x-stuff; title*0*=us-ascii'en'This%20is%20even%20more%20; title*1*=%2A%2A%2Afun%2A%2A%2A%20; title*2=\"isn't it!\"",
+            b"title",
+            b"This is even more ***fun*** isn't it!",
+        ),
+        (
+            b"application/pdf; name*1*=%82%AC; NAME*0*=UTF-8''%E2; name*2=.pdf",
+            b"Name",
+            b"\xe2\x82\xac.pdf",
+        ),
+    ] {
+        let m = parse_media_type(field) ?=> |_| "RFC 2231 parse"
+        if !has_value(m.parameters, key, expected) {
+            return Error("wrong joined value")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn media_rejects_malformed_and_ambiguous_parameters() -> Result[(), String] {
+    for bad in [
+        b"",
+        b"text",
+        b"text /plain",
+        b"bogus/<script>",
+        b"bogus/bogus<script>",
+        b"application/pdf; x-mac-type=\"3F3F\" name=\"a.pdf\";",
+        b"text/plain; a",
+        b"text/plain; x=",
+        b"text/plain; a=\"unfinished",
+        b"text/plain; x=\"foo\\",
+        b"text/plain; x=\"foo\\\r\nbar\"",
+        b"text/plain; x=1; X=1",
+        b"text/plain; x*=utf-8''%FF",
+        b"text/plain; x*=utf-8''%0d%0a",
+        b"text/plain; x*0*=utf-8''%c3; x*2*=%a4",
+        b"text/plain; x*18446744073709551616=hi",
+        b"text/plain; charset*=utf-8''utf-7",
+        b"multipart/mixed; boundary=a; boundary*0=b",
+        b"multipart/mixed; boundary*=utf-8''b",
+    ] {
+        if let Ok(_) = parse_media_type(bad) {
+            return Error("accepted invalid media")
+        }
+    }
+    match parse_media_type(b"text/plain; a=1; A=2") {
+        Error(DuplicateParameter(17)) => Ok(()),
+        _ => Error("duplicate offset"),
+    }
+}
+
+@test
+pub fn disposition_prefers_extended_filename_and_rejects_ambiguous_sections() -> Result[
+    (),
+    String,
+] {
+    for field in [
+        b"Attachment; filename=foo-ae.html; filename*=UTF-8''foo-%c3%a4.html",
+        b"attachment; filename*=UTF-8''foo-%c3%a4.html; filename=foo-ae.html",
+        b"attachment; filename*0*=UTF-8''foo-%c3%a4; filename*1=\".html\"",
+        b"attachment; filename*=ISO-8859-1'en'foo-%e4.html",
+    ] {
+        let d = parse_content_disposition(field) ?=> |_| "disposition"
+        if d.kind != b"attachment" || !has_value(d.parameters, b"filename", b"foo-\xc3\xa4.html") {
+            return Error("wrong filename")
+        }
+        let wire = format_content_disposition(d) ?=> |_| "disposition format"
+        if wire != b"attachment; filename*=UTF-8''foo-%C3%A4.html" {
+            return Error("extended encoding")
+        }
+    }
+    let form = parse_content_disposition(b" FORM-DATA ; name=foo; filename*=UTF-8''bar-%c3%a4.txt")
+        ?=> |_| "form disposition"
+    let wire = format_content_disposition(form) ?=> |_| "form format"
+    if wire != b"form-data; name=\"foo\"; filename=\"bar-\xc3\xa4.txt\"" {
+        return Error("RFC 7578 filename")
+    }
+    for bad in [
+        b"\"attachment\"",
+        b"attachment; ;filename=foo",
+        b"attachment; filename=foo,bar.html",
+        b"attachment; filename=foo bar.html",
+        b"attachment; filename=foo[1](2).html",
+        b"attachment; filename *=UTF-8''x",
+        b"attachment; filename=foo; Filename=bar",
+        b"attachment; filename*=UTF-8'foo",
+        b"attachment; filename*=''foo",
+        b"attachment; filename*=UTF-8''foo%",
+        b"attachment; filename*=UTF-8''f%oo.html",
+        b"attachment; filename*1=foo",
+        b"attachment; filename*0=foo; filename*01=bar",
+        b"attachment; filename*0=foo; filename*2=bar",
+        b"attachment; filename*0=foo; filename*0*=UTF-8''bar",
+        b"attachment; filename*=UTF-8''abc; filename*0=xyz",
+    ] {
+        if let Ok(_) = parse_content_disposition(bad) {
+            return Error("accepted invalid disposition")
+        }
+    }
+    for bad in [
+        b"",
+        b"..",
+        b"dir/.",
+        b"dir/",
+        b"COM1.txt",
+        b"nUL",
+        b"a:b",
+        b"nul .txt",
+        b"a\x00b",
+        b"a\r\nb",
+        b"tail.",
+    ] {
+        if let Some(_) = safe_filename(bad) {
+            return Error("unsafe basename")
+        }
+    }
+    match safe_filename(b"C:\\folder/../safe.txt") {
+        Some(name) if name == b"safe.txt" => Ok(()),
+        _ => Error("wrong basename"),
+    }
+}
+
+@test
+pub fn encoded_words_enforce_charset_encoding_and_word_boundaries() -> Result[(), String] {
+    for (
+        field,
+        expected,
+    ) in [
+        (b"=?UTF-8?Q?=C2=A1Hola,_se=C3=B1or!?=", "¡Hola, señor!"),
+        (b"=?UTF-8?Q?Fran=C3=A7ois-J=C3=A9r=C3=B4me?=", "François-Jérôme"),
+        (b"=?UTF-8?q?ascii?=", "ascii"),
+        (b"=?utf-8?B?QW5kcsOp?=", "André"),
+        (b"=?ISO-8859-1?Q?Rapha=EBl_Dupont?=", "Raphaël Dupont"),
+        (
+            b"=?utf-8?b?IkFudG9uaW8gSm9zw6kiIDxqb3NlQGV4YW1wbGUub3JnPg==?=",
+            "\"Antonio José\" <jose@example.org>",
+        ),
+        (b"=?US-ASCII?Q?a=5Fb_c?=", "a_b c"),
+    ] {
+        let s = decode_header_word(field) ?=> |_| "word parse"
+        if s != expected {
+            return Error("wrong decoded word")
+        }
+    }
+    for bad in [
+        b"=?UTF-8?A?Test?=",
+        b"=?UTF-8?Q?A=B?=",
+        b"=?UTF-8?Q?=A?=",
+        b"=????=",
+        b"=?UTF-8???=",
+        b"=?UTF-8?Q??=",
+        b"=?utf-8?B?Zg=?=",
+        b"=?utf-8?B?Zh==?=",
+        b"=?utf-8?Q?bad space?=",
+        b"=?utf-8?Q?=ff?=",
+        b"=?us-ascii?Q?=c2=a1?=",
+        b"=?utf-8?Q?=0D=0A?=",
+        b"=?utf-8?Q?a?b?=",
+        b"=?unknown?Q?x?=",
+        b"=?utf-8?Q?1234567890123456789012345678901234567890123456789012345678901234?=",
+    ] {
+        if let Ok(_) = decode_header_word(bad) {
+            return Error("malformed word")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn quoted_printable_handles_transport_padding_binary_and_line_width() -> Result[(), String] {
+    for (
+        field,
+        expected,
+    ) in [
+        (b"foo bar=3d", b"foo bar="),
+        (b"foo bar=0D=0A", b"foo bar\r\n"),
+        (b" A B        \r\n C ", b" A B\r\n C"),
+        (b" A B =\r\n C ", b" A B  C"),
+        (b"foo=\t \r\nbar", b"foobar"),
+        (b"=00=FF0=\n", b"\x00\xff0"),
+        (
+            b"Now's the time =\nfor all folk to come=\n to the aid of their country.",
+            b"Now's the time for all folk to come to the aid of their country.",
+        ),
+    ] {
+        let raw = decode_quoted_printable(field) ?=> |_| "QP parse"
+        if raw != expected {
+            return Error("wrong QP bytes")
+        }
+    }
+    for bad in [b"=", b"foo=0", b"foo=GG", b"foo=\rbar", b"foo\x00bar"] {
+        if let Ok(_) = decode_quoted_printable(bad) {
+            return Error("malformed QP")
+        }
+    }
+    let mut octets: Bytes = list.new()
+    for i in 0u64 .. 256 {
+        list.push(mut octets, int.truncate(i))
+    }
+    let wire = encode_quoted_printable(octets, 1024) ?=> |_| "QP limit"
+    if !std.list.starts_with(wire, b"=00=01=02=03=04") {
+        return Error("wrong QP hex")
+    }
+    let mut col: u64 = 0
+    for i in 0u64 .. list.len(wire) {
+        if wire[i] == 13 {
+            if col > 76 || wire[i - 1] != b'=' || wire[i + 1] != 10 {
+                return Error("bad soft wrap")
+            }
+            col = 0
+        } else if wire[i] != 10 {
+            col += 1
+        }
+    }
+    let decoded = decode_quoted_printable(wire) ?=> |_| "QP round trip"
+    if decoded != octets || col > 76 {
+        return Error("changed binary data")
+    }
+    match encode_quoted_printable(octets, list.len(wire) - 1) {
+        Error(TooLarge(limit: _)) => Ok(()),
+        _ => Error("QP output exceeded budget"),
+    }
+}

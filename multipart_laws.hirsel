@@ -1,0 +1,334 @@
+fn budgets() -> MultipartLimits {
+    MultipartLimits(
+        max_total_bytes: 4096,
+        max_parts: 8,
+        max_header_bytes: 256,
+        max_part_bytes: 1024,
+    )
+}
+
+fn mixed(raw: Bytes, caps: MultipartLimits) -> Result[List[MultipartPart], MultipartError] {
+    parse_multipart(b"multipart/mixed; boundary=abc", raw, caps)
+}
+
+fn refuses(raw: Bytes, caps: MultipartLimits, expected: MultipartError) -> bool {
+    match mixed(raw, caps) {
+        Error(e) => e == expected,
+        Ok(_) => false,
+    }
+}
+
+@test
+pub fn multipart_delimiters_preserve_binary_data_at_every_split() -> Result[(), String] {
+    let raw =
+        b"preamble\r\n--a:b \t\r\nContent-Disposition: form-data;\r\n\tname=\"n\"\r\n\r\nX\r\n--a:bX\r\n--a:b\ncontent-disposition: form-data; name=f; filename=\"a; b\"\nContent-Type: application/octet-stream\n\n\x00\xff\n--a:b-- \t"
+    let caps = MultipartLimits(
+        max_total_bytes: list.len(raw),
+        max_parts: 2,
+        max_header_bytes: 128,
+        max_part_bytes: 9,
+    )
+    for split in 0u64 .. list.len(raw) + 1 {
+        let mut reader = multipart_from_content_type(b"Multipart/Form-Data; boundary=\"a:b\"", caps)
+            ?=> |_| "boundary"
+        let mut seen: u64 = 0
+        let mut good = true
+        let accept = scoped fn(p: MultipartPart) {
+            if seen == 0 {
+                good = good
+                    && p.body == b"X\r\n--a:bX"
+                    && has_value(p.headers, b"CONTENT-DISPOSITION", b"form-data; name=\"n\"")
+            } else {
+                good = good
+                    && p.body == b"\x00\xff"
+                    && has_value(p.headers, b"Content-Type", b"application/octet-stream")
+                match part_disposition(p) {
+                    Ok(d) => {
+                        good = good
+                            && has_value(d.parameters, b"filename", b"a; b")
+                            && has_value(d.parameters, b"name", b"f")
+                    },
+                    Error(_) => {
+                        good = false
+                    },
+                }
+            }
+            seen += 1
+        }
+        multipart_feed(mut reader, list.slice(raw, 0, split), accept) ?=> |_| "prefix"
+        multipart_feed(mut reader, list.slice(raw, split, list.len(raw)), accept) ?=> |_| "suffix"
+        multipart_finish(take reader, accept) ?=> |_| "finish"
+        if !good || seen != 2 {
+            return Error("part mismatch across split")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn multipart_skips_preamble_epilogue_and_distinguishes_false_prefixes() -> Result[(), String] {
+    for (
+        wire,
+        expected,
+    ) in [
+        (b"--abc\r\nFoo: bar\r\n\r\n--abc--", b""),
+        (b"--abc\r\nFoo: bar\r\n\r\n\r\n--abc-- \t", b""),
+        (b"--abc \nFoo: bar\n\n--abcFAKE\n--abc--\n", b"--abcFAKE"),
+        (b"ignored\n--abc bogus\n--abc\n\nhello\n--abc--\n--abc\n\nignored", b"hello"),
+        (b"--abc\n\nx\n--abc \tbogus\n--abc--suffix\n--abc--", b"x\n--abc \tbogus\n--abc--suffix"),
+        (b"--abc\n\nx\r\r\n--abc--", b"x\r"),
+    ] {
+        let parts = mixed(wire, budgets()) ?=> |_| "valid boundary line"
+        if list.len(parts) != 1 || parts[0].body != expected {
+            return Error("empty part, false prefix or epilogue")
+        }
+    }
+    let empty = mixed(b"--abc--\r\n", budgets()) ?=> |_| "empty message"
+    if list.len(empty) != 0 {
+        return Error("phantom part")
+    }
+    let apple = mixed(
+        b"\n--abc\nContent-Type: text/plain;\n\tcharset=US-ASCII;\n\tdelsp=yes;\n\tformat=flowed\nX-Note: first\nX-Note: second\n\nbody\n--abc--",
+        budgets(),
+    )
+        ?=> |_| "folded"
+    if list.len(apple) != 1
+        || list.len(apple[0].headers) != 3
+        || !has_value(
+            apple[0].headers,
+            b"content-TYPE",
+            b"text/plain; charset=US-ASCII; delsp=yes; format=flowed",
+        )
+        || apple[0].headers[2].1 != b"second" {
+        return Error("folded or repeated header")
+    }
+    Ok(())
+}
+
+@test
+pub fn nested_mixed_and_alternative_parse_one_level_at_a_time() -> Result[(), String] {
+    let raw =
+        b"--abc\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain\r\n\r\n*body*\r\n\r\n--inner\r\nContent-Type: text/html\r\n\r\n<b>body</b>\r\n\r\n--inner--\r\n--abc\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\n--abc--"
+    let outer = mixed(raw, budgets()) ?=> |_| "outer"
+    if list.len(outer) != 2 || outer[1].body != b"\x89PNG" {
+        return Error("lost attachment")
+    }
+    let inner = nested_parts(outer[0], budgets()) ?=> |_| "inner"
+    if list.len(inner) != 2
+        || inner[0].body != b"*body*\r\n"
+        || inner[1].body != b"<b>body</b>\r\n" {
+        return Error("inner contents")
+    }
+    Ok(())
+}
+
+@test
+pub fn multipart_refuses_truncation_header_ambiguity_and_bad_boundaries() -> Result[(), String] {
+    for raw in [
+        b"",
+        b"--abc",
+        b"--abc\r\nFoo: bar\r\n\r\nOh no, premature EOF!",
+        b"--abc\n\nx\n--abc-",
+        b"--abc\n\nx\n--abc--\r",
+        b"--abc\n\nx\n--abc--x\n",
+        b"--abc\n\nx\n--abc\n",
+    ] {
+        if !refuses(raw, budgets(), MissingFinalBoundary) {
+            return Error("accepted truncated multipart")
+        }
+    }
+    for raw in [
+        b"--abc\ninvalid\n\n",
+        b"--abc\n : bad\n\n",
+        b"--abc\nbad name: a\n\n",
+        b"--abc\nX: a\rb\n\n",
+        b"--abc\nX: a\n \x00\n\n",
+    ] {
+        if !refuses(raw, budgets(), InvalidPartHeaders) {
+            return Error("malformed part header")
+        }
+    }
+    for raw in [
+        b"--abc\nContent-Disposition: a\ncontent-disposition: b\n\n",
+        b"--abc\nContent-Type: a/b\nCONTENT-TYPE: a/b\n\n",
+    ] {
+        if !refuses(raw, budgets(), DuplicateHeader) {
+            return Error("duplicate singleton")
+        }
+    }
+    for raw in [
+        b"--abc\n\nx\n--abc--",
+        b"--abc\nContent-Disposition: attachment; name=x\n\n",
+        b"--abc\nContent-Disposition: form-data; name=x; Name=y\n\n",
+    ] {
+        match parse_multipart(b"multipart/form-data; boundary=abc", raw, budgets()) {
+            Error(InvalidDisposition) => (),
+            _ => {
+                return Error("missing or ambiguous form name")
+            },
+        }
+    }
+    for bad in [b"", b"ung\xc3\xbcltig", b"!", b"bad!ascii!", b"badspace ", b"in\r\njection"] {
+        if let Ok(_) = multipart_reader(bad, budgets()) {
+            return Error("bad boundary")
+        }
+    }
+    for good in [b"abc", b"my-separator", b"with space", b"(boundary)"] {
+        let _ = multipart_reader(good, budgets()) ?=> |_| "valid boundary"
+    }
+    let _ = multipart_reader(std.list.filled(70, b'x'), budgets()) ?=> |_| "70-byte boundary"
+    match multipart_reader(std.list.filled(71, b'x'), budgets()) {
+        Error(BoundaryTooLong) => Ok(()),
+        _ => Error("71-byte boundary"),
+    }
+}
+
+@test
+pub fn multipart_enforces_wire_and_payload_budgets_even_across_chunks() -> Result[(), String] {
+    let raw = b"--abc\r\nX: a\r\n\r\nhello\r\n--abc--\r\n"
+    let mut caps = MultipartLimits(
+        max_total_bytes: list.len(raw),
+        max_parts: 1,
+        max_header_bytes: 8,
+        max_part_bytes: 5,
+    )
+    let parts = mixed(raw, caps) ?=> |_| "exact caps"
+    if list.len(parts) != 1 || parts[0].body != b"hello" {
+        return Error("wrong body at cap")
+    }
+    let wire = format_multipart(b"abc", parts, caps) ?=> |_| "writer at cap"
+    if wire != raw {
+        return Error("wrong framing")
+    }
+    for (
+        i,
+        expected,
+    ) in [
+        (0u64, MultipartTotalLimit),
+        (1u64, TooManyParts),
+        (2u64, MultipartHeaderLimit),
+        (3u64, MultipartPartLimit),
+    ] {
+        let mut small = caps
+        if i == 0 {
+            small.max_total_bytes -= 1
+        } else if i == 1 {
+            small.max_parts -= 1
+        } else if i == 2 {
+            small.max_header_bytes -= 1
+        } else {
+            small.max_part_bytes -= 1
+        }
+        if !refuses(raw, small, expected) {
+            return Error("reader cap")
+        }
+        match format_multipart(b"abc", parts, small) {
+            Error(e) if e == expected => (),
+            _ => {
+                return Error("writer cap")
+            },
+        }
+    }
+    caps.max_total_bytes = 100000
+    let mut huge: Bytes = b"--abc\nX: "
+    list.append(mut huge, std.list.filled(65536, b'a'))
+    if !refuses(huge, caps, MultipartHeaderLimit) {
+        return Error("large header")
+    }
+    let mut reader = multipart_reader(b"abc", caps) ?=> |_| "reader"
+    let mut seen: u64 = 0
+    let accept = scoped fn(p: MultipartPart) {
+        seen += 1
+    }
+    multipart_feed(mut reader, b"--abc\n\nhello\n--abc \t", accept) ?=> |_| "pending padding"
+    if multipart_feed(mut reader, b"X", accept) != Error(MultipartPartLimit)
+        || multipart_feed(mut reader, b"\n--abc--", accept) != Error(MultipartPartLimit)
+        || multipart_finish(take reader, accept) != Error(MultipartPartLimit)
+        || seen != 0 {
+        return Error("part limit was not sticky")
+    }
+    Ok(())
+}
+
+@test
+pub fn multipart_writer_refuses_collisions_and_header_injection() -> Result[(), String] {
+    for raw in [b"--abc", b"x\n--abc--", b"x\r\n--abc \t", b"x\n--abcMore"] {
+        let mut parts: List[MultipartPart] = list.new()
+        list.push(mut parts, MultipartPart(headers: list.new(), body: clone(raw)))
+        match format_multipart(b"abc", parts, budgets()) {
+            Error(BoundaryCollision) => (),
+            _ => {
+                return Error("boundary prefix collision")
+            },
+        }
+    }
+    let mut p = empty_part()
+    list.push(mut p.headers, (b"X", b"value\r\nInjected: y"))
+    let mut parts: List[MultipartPart] = list.new()
+    list.push(mut parts, take p)
+    match format_multipart(b"abc", parts, budgets()) {
+        Error(InvalidPartHeaders) => Ok(()),
+        _ => Error("header injection"),
+    }
+}
+
+@test
+pub fn message_builder_attachments_are_readable_as_nested_mime() -> Result[(), String] {
+    let mut message = with_attachment("application/octet-stream")
+    message.attachments[0].filename = "résumé + 1.bin"
+    let encoded = build(message, false, 4096) ?=> |_| "attachment build"
+    let mut envelope: Bytes = b"--abc\r\n"
+    list.append(mut envelope, wire_bytes(encoded))
+    list.append(mut envelope, b"\r\n--abc--\r\n")
+    let mut limits = budgets()
+    limits.max_header_bytes = 1024
+    let outer = mixed(envelope, limits) ?=> |_| "message fields"
+    if list.len(outer) != 1 {
+        return Error("unexpected message count")
+    }
+    let parts = nested_parts(outer[0], limits) ?=> |_| "message body"
+    if list.len(parts) != 2
+        || parts[0].body != b"body\r\n"
+        || parts[1].body != b"eA==\r\n"
+        || !has_value(parts[1].headers, b"content-transfer-encoding", b"base64") {
+        return Error("changed attachment encoding")
+    }
+    let d = part_disposition(parts[1]) ?=> |_| "attachment disposition"
+    if d.kind != b"attachment"
+        || !has_value(d.parameters, b"filename", string.as_bytes("résumé + 1.bin")) {
+        return Error("lost attachment name")
+    }
+    Ok(())
+}
+
+@test
+pub fn form_writer_preserves_generated_binary_payloads_and_exact_wire() -> Result[(), String] {
+    let prefix =
+        b"--abc\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a\\\"b\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    let suffix = b"\r\n--abc--\r\n"
+    let media = parse_media_type(b"Application/Octet-Stream") ?=> |_| "file type"
+    let mut payload: Bytes = list.new()
+    for i in 0u64 .. 257 {
+        let part = form_part(b"f", Some(b"a\"b"), Some(clone(media)), clone(payload))
+            ?=> |_| "file part"
+        let mut parts: List[MultipartPart] = list.new()
+        list.push(mut parts, take part)
+        let wire = format_multipart(b"abc", parts, budgets()) ?=> |_| "form bytes"
+        if list.len(wire) != list.len(prefix) + i + list.len(suffix)
+            || !std.list.starts_with(wire, prefix)
+            || !std.list.starts_with_at(wire, list.len(prefix) + i, suffix)
+            || list.slice(wire, list.len(prefix), list.len(prefix) + i) != payload {
+            return Error("wire layout")
+        }
+        let decoded = parse_multipart(b"multipart/form-data; boundary=abc", wire, budgets())
+            ?=> |_| "generated payload"
+        if list.len(decoded) != 1 || decoded[0].body != payload {
+            return Error("binary payload changed")
+        }
+        list.push(mut payload, int.truncate(i * 197 + 13))
+    }
+    match form_part(b"name\nX: bad", None, None, b"data") {
+        Error(InvalidDisposition) => Ok(()),
+        _ => Error("form header injection"),
+    }
+}

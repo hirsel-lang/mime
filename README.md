@@ -12,3 +12,94 @@
   Unknown extensions return `None`. Callers choose a fallback and any charset parameter.
 
 SMTP session handling, envelope commands and DATA transparency live in `hirsel.ai/smtp`.
+
+## Media types and Content-Disposition
+
+Pass one unfolded field value as `Bytes` to `mime.parse_media_type` or
+`mime.parse_content_disposition`. The results expose lowercase `kind`,
+`subtype` (media only), and ordered `parameters` of type `List[(Bytes, Bytes)]`.
+Values retain their case. Use `mime.matches_essence(m, b"text/plain")` to
+ignore parameters and `mime.parameter(d.parameters, b"filename")` for a
+case-insensitive lookup that borrows the value.
+
+The parsers unescape quoted pairs, join contiguous RFC 2231 sections in
+numeric order, and decode RFC 5987 extended values once. A valid extended
+filename wins over a plain fallback in either order. Duplicate names,
+ambiguous sections, extended boundary or charset overrides, malformed
+escapes, and unsupported charsets return a `ParseError` with a zero-based
+byte offset. Invalid extended values fail even when a fallback exists.
+UTF-8, US-ASCII and ISO-8859-1 are supported. Ordinary quoted field bytes
+are opaque.
+
+`mime.format_media_type(m)` and `mime.format_content_disposition(d)`
+validate names and values, preserve parameter order, and emit tokens,
+escaped quoted strings or UTF-8 extended values. For RFC 7578 form-data
+the writer uses quoted field bytes, including UTF-8 filenames, and never
+emits `filename*`. Field processing uses space proportional to the input.
+Apply the enclosing protocol's field size limit before parsing.
+
+`mime.safe_filename(value)` strips slash and backslash directories and
+returns `None` for empty, invalid UTF-8, dot, control-bearing or reserved
+basenames. Treat the result as an untrusted display or storage hint.
+The caller still controls the destination, file type and overwrite policy.
+
+## Multipart
+
+```hirsel
+let limits = mime.MultipartLimits(
+    max_total_bytes: 1048576,
+    max_parts: 32,
+    max_header_bytes: 8192,
+    max_part_bytes: 262144,
+)
+let parts = mime.parse_multipart(content_type, body, limits)?
+let wire = mime.format_multipart(b"next-boundary", parts, limits)?
+```
+
+`parse_multipart` takes the complete Content-Type field value. It requires a
+named form-data disposition on each part of a multipart/form-data message.
+Other multipart subtypes can have empty headers. Each `MultipartPart` has
+ordered `headers` and a raw binary `body`. Use `part_header(part, name)`
+for the first matching value, `part_disposition(part)` for the parsed
+disposition and `nested_parts(part, limits)` to read a nested multipart.
+Each call reads one level. Callers choose a nesting depth and aggregate
+budget. Content-Type, Content-Disposition, Content-Transfer-Encoding,
+Content-Length and Content-ID are singletons. Other repeated fields are
+preserved. Folded lines are unfolded with a space.
+
+For streaming, start with `multipart_from_content_type(text, limits)` or
+`multipart_reader(boundary, limits)` for a raw boundary without form
+validation. Call `multipart_feed(mut reader, block, on_part)` for each
+chunk and `multipart_finish(take reader, on_part)` at EOF. The callback
+borrows one complete part. Copy any data needed after return. Errors are
+sticky and previously delivered parts remain visible. Require successful
+finish before committing effects. Buffered parsing returns all parts only
+on success.
+
+The reader accepts CRLF and LF, transport padding and a final close without
+a newline. It skips preamble and epilogue and requires a closing delimiter.
+The total cap counts all wire bytes, including skipped bytes. The header
+cap applies per part through the blank line. The payload cap excludes the
+newline belonging to the next delimiter. Streaming retains only the current
+part and header metadata, even for long speculative boundary lines.
+
+Use `form_part(name, filename, content, take body)` to construct a named
+form field with an optional filename and media type.
+
+`format_multipart` writes CRLF delimiters and headers in caller order. Supply
+a valid 1–70 byte boundary and advertise that same value in Content-Type.
+The writer rejects header injection and any body line starting with the
+delimiter prefix. It enforces the same four budgets before returning bytes.
+
+## Transfer encodings
+
+`mime.decode_header_word(word)` decodes a single RFC 2047 B or Q word
+(up to 75 bytes) to a UTF-8 string using the charsets above. It rejects
+malformed escapes, invalid base64 and header controls. It does not scan an
+entire header for words.
+
+`mime.encode_quoted_printable(data, limit)` uses binary mode, including
+escaping CR and LF, and wraps lines at 76 columns. The message builder
+continues to normalize text line endings. `mime.decode_quoted_printable(data)`
+accepts CRLF or LF soft breaks, removes transport padding, preserves hard
+line endings and rejects incomplete escapes and unescaped binary data.
