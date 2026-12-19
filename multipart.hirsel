@@ -265,12 +265,11 @@ fn read_header(mut reader: Multipart, c: u8) -> Result[(), MultipartError] {
 fn complete_line(
     mut reader: Multipart,
     close: bool,
-    on_part: scoped fn(MultipartPart),
+    mut parts: List[MultipartPart],
 ) -> Result[(), MultipartError] {
     if reader.phase == FormBody {
         list.truncate(mut reader.part.body, reader.body_end)
-        on_part(reader.part)
-        reader.part = empty_part()
+        list.push(mut parts, replace(mut reader.part, empty_part()))
     }
     if close {
         reader.phase = FormClosed
@@ -291,7 +290,7 @@ fn complete_line(
 fn read_byte(
     mut reader: Multipart,
     c: u8,
-    on_part: scoped fn(MultipartPart),
+    mut parts: List[MultipartPart],
 ) -> Result[(), MultipartError] {
     if reader.phase == FormClosed {
         return Ok(())
@@ -303,13 +302,13 @@ fn read_byte(
     if c == b'\n' {
         match reader.tail {
             FormSuffix => {
-                return complete_line(mut reader, false, on_part)
+                return complete_line(mut reader, false, mut parts)
             },
             FormPadding(close) => {
-                return complete_line(mut reader, close, on_part)
+                return complete_line(mut reader, close, mut parts)
             },
             FormCR(close) => {
-                return complete_line(mut reader, close, on_part)
+                return complete_line(mut reader, close, mut parts)
             },
             _ => (),
         }
@@ -346,11 +345,11 @@ fn read_byte(
     Ok(())
 }
 
-/// Delivers complete parts in wire order. Failure is sticky and does not retract callbacks.
+/// Appends completed parts in wire order. Failure is sticky and leaves earlier parts available.
 pub fn multipart_feed(
     mut reader: Multipart,
     block: Bytes,
-    on_part: scoped fn(MultipartPart),
+    mut parts: List[MultipartPart],
 ) -> Result[(), MultipartError] {
     if let Some(e) = reader.fault {
         return Error(e)
@@ -361,7 +360,7 @@ pub fn multipart_feed(
     }
     reader.total += list.len(block)
     for c in block {
-        if let Error(e) = read_byte(mut reader, c, on_part) {
+        if let Error(e) = read_byte(mut reader, c, mut parts) {
             reader.fault = Some(e)
             return Error(e)
         }
@@ -371,7 +370,7 @@ pub fn multipart_feed(
 
 pub fn multipart_finish(
     take reader: Multipart,
-    on_part: scoped fn(MultipartPart),
+    mut parts: List[MultipartPart],
 ) -> Result[(), MultipartError] {
     if let Some(e) = reader.fault {
         return Error(e)
@@ -381,7 +380,7 @@ pub fn multipart_finish(
     }
     if reader.tail == FormPadding(true) && reader.phase != FormHeaders {
         let mut state = take reader
-        return complete_line(mut state, true, on_part)
+        return complete_line(mut state, true, mut parts)
     }
     Error(MissingFinalBoundary)
 }
@@ -393,11 +392,8 @@ pub fn parse_multipart(
 ) -> Result[List[MultipartPart], MultipartError] {
     let mut reader = multipart_from_content_type(text, limits)?
     let mut parts: List[MultipartPart] = list.new()
-    let accept = scoped fn(part: MultipartPart) {
-        list.push(mut parts, clone(part))
-    }
-    multipart_feed(mut reader, body, accept)?
-    multipart_finish(take reader, accept)?
+    multipart_feed(mut reader, body, mut parts)?
+    multipart_finish(take reader, mut parts)?
     Ok(take parts)
 }
 

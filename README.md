@@ -69,12 +69,12 @@ preserved. Folded lines are unfolded with a space.
 
 For streaming, start with `multipart_from_content_type(text, limits)` or
 `multipart_reader(boundary, limits)` for a raw boundary without form
-validation. Call `multipart_feed(mut reader, block, on_part)` for each
-chunk and `multipart_finish(take reader, on_part)` at EOF. The callback
-borrows one complete part. Copy any data needed after return. Errors are
-sticky and previously delivered parts remain visible. Require successful
-finish before committing effects. Buffered parsing returns all parts only
-on success.
+validation. Call `multipart_feed(mut reader, block, mut parts)` for each
+chunk and `multipart_finish(take reader, mut parts)` at EOF. Both append
+completed parts to a caller-owned `List[MultipartPart]`. Drain it between
+chunks to bound storage. Errors are sticky and previously delivered parts
+remain visible. Require successful finish before committing effects.
+Buffered parsing returns all parts only on success.
 
 The reader accepts CRLF and LF, transport padding and a final close without
 a newline. It skips preamble and epilogue and requires a closing delimiter.

@@ -31,34 +31,25 @@ pub fn multipart_delimiters_preserve_binary_data_at_every_split() -> Result[(), 
     for split in 0u64 .. list.len(raw) + 1 {
         let mut reader = multipart_from_content_type(b"Multipart/Form-Data; boundary=\"a:b\"", caps)
             ?=> |_| "boundary"
-        let mut seen: u64 = 0
-        let mut good = true
-        let accept = scoped fn(p: MultipartPart) {
-            if seen == 0 {
-                good = good
-                    && p.body == b"X\r\n--a:bX"
-                    && has_value(p.headers, b"CONTENT-DISPOSITION", b"form-data; name=\"n\"")
-            } else {
-                good = good
-                    && p.body == b"\x00\xff"
-                    && has_value(p.headers, b"Content-Type", b"application/octet-stream")
-                match part_disposition(p) {
-                    Ok(d) => {
-                        good = good
-                            && has_value(d.parameters, b"filename", b"a; b")
-                            && has_value(d.parameters, b"name", b"f")
-                    },
-                    Error(_) => {
-                        good = false
-                    },
-                }
-            }
-            seen += 1
+        let mut parts: List[MultipartPart] = list.new()
+        multipart_feed(mut reader, list.slice(raw, 0, split), mut parts) ?=> |_| "prefix"
+        multipart_feed(mut reader, list.slice(raw, split, list.len(raw)), mut parts)
+            ?=> |_| "suffix"
+        if list.len(parts) != 1
+            || parts[0].body != b"X\r\n--a:bX"
+            || !has_value(parts[0].headers, b"CONTENT-DISPOSITION", b"form-data; name=\"n\"") {
+            return Error("streamed part mismatch")
         }
-        multipart_feed(mut reader, list.slice(raw, 0, split), accept) ?=> |_| "prefix"
-        multipart_feed(mut reader, list.slice(raw, split, list.len(raw)), accept) ?=> |_| "suffix"
-        multipart_finish(take reader, accept) ?=> |_| "finish"
-        if !good || seen != 2 {
+        list.clear(mut parts)
+        multipart_finish(take reader, mut parts) ?=> |_| "finish"
+        if list.len(parts) != 1
+            || parts[0].body != b"\x00\xff"
+            || !has_value(parts[0].headers, b"Content-Type", b"application/octet-stream") {
+            return Error("wrong final part")
+        }
+        let d = part_disposition(parts[0]) ?=> |_| "disposition"
+        if !has_value(d.parameters, b"filename", b"a; b")
+            || !has_value(d.parameters, b"name", b"f") {
             return Error("part mismatch across split")
         }
     }
@@ -236,15 +227,12 @@ pub fn multipart_enforces_wire_and_payload_budgets_even_across_chunks() -> Resul
         return Error("large header")
     }
     let mut reader = multipart_reader(b"abc", caps) ?=> |_| "reader"
-    let mut seen: u64 = 0
-    let accept = scoped fn(p: MultipartPart) {
-        seen += 1
-    }
-    multipart_feed(mut reader, b"--abc\n\nhello\n--abc \t", accept) ?=> |_| "pending padding"
-    if multipart_feed(mut reader, b"X", accept) != Error(MultipartPartLimit)
-        || multipart_feed(mut reader, b"\n--abc--", accept) != Error(MultipartPartLimit)
-        || multipart_finish(take reader, accept) != Error(MultipartPartLimit)
-        || seen != 0 {
+    let mut parts: List[MultipartPart] = list.new()
+    multipart_feed(mut reader, b"--abc\n\nhello\n--abc \t", mut parts) ?=> |_| "pending padding"
+    if multipart_feed(mut reader, b"X", mut parts) != Error(MultipartPartLimit)
+        || multipart_feed(mut reader, b"\n--abc--", mut parts) != Error(MultipartPartLimit)
+        || multipart_finish(take reader, mut parts) != Error(MultipartPartLimit)
+        || list.len(parts) != 0 {
         return Error("part limit was not sticky")
     }
     Ok(())
