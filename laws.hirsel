@@ -80,3 +80,25 @@ pub fn refuses_malformed_and_composite_attachment_types_as_unsupported() -> Resu
     }
     Ok(())
 }
+
+/// bug: an asset extension served as application/octet-stream, so a browser refuses a
+/// shader or font fetched by type.
+/// oracle: the registrations. RFC 8081 registers font/ttf, font/woff and font/woff2,
+/// RFC 9239 text/javascript for .js and .mjs, and the W3C WGSL Recommendation text/wgsl.
+@test
+pub fn extensions_map_to_their_registered_media_types() -> Result[(), String] {
+    let rows = [
+        ("ttf", "font/ttf"),
+        ("woff", "font/woff"),
+        ("woff2", "font/woff2"),
+        ("js", "text/javascript"),
+        ("mjs", "text/javascript"),
+        ("wgsl", "text/wgsl"),
+    ]
+    for row in rows {
+        if for_extension(row.0) != Some(string.from(row.1)) {
+            return Error("\(row.0) does not map to \(row.1)")
+        }
+    }
+    Ok(())
+}

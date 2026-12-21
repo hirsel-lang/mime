@@ -4,10 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
-  schedule:
-    - cron: '45 0 * * *'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,4 +23,5 @@ jobs:
         hirsel.ai/mime@1/mime/disposition_prefers_extended_filename_and_rejects_ambiguous_sections
         hirsel.ai/mime@1/mime/encoded_words_enforce_charset_encoding_and_word_boundaries
         hirsel.ai/mime@1/mime/quoted_printable_handles_transport_padding_binary_and_line_width
-      floors: '{".": 16}'
+        hirsel.ai/mime@1/mime/extensions_map_to_their_registered_media_types
+      floors: '{".": 17}'

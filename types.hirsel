@@ -18,6 +18,7 @@ pub fn for_extension(extension: String) -> Option[String] {
         "webp" => Some("image/webp"),
         "avif" => Some("image/avif"),
         "ico" => Some("image/x-icon"),
+        "ttf" => Some("font/ttf"),
         "woff" => Some("font/woff"),
         "woff2" => Some("font/woff2"),
         "mp3" => Some("audio/mpeg"),
@@ -28,6 +29,7 @@ pub fn for_extension(extension: String) -> Option[String] {
         "md" => Some("text/markdown"),
         "xml" => Some("application/xml"),
         "sh" => Some("application/x-sh"),
+        "wgsl" => Some("text/wgsl"),
         "webmanifest" => Some("application/manifest+json"),
         _ => None,
     }
