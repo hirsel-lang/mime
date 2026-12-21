@@ -3,7 +3,7 @@ name: Package laws
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, hirsel-0.6]
     tags: ['v*']
   schedule:
     - cron: '45 0 * * *'
@@ -18,4 +18,13 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
+    with:
+      required: |
+        hirsel.ai/mime@1/mime/go_mediatype_rows
+        hirsel.ai/mime@1/mime/media_parameters_unquote_and_reassemble_before_utf8_validation
+        hirsel.ai/mime@1/mime/media_rejects_malformed_and_ambiguous_parameters
+        hirsel.ai/mime@1/mime/disposition_prefers_extended_filename_and_rejects_ambiguous_sections
+        hirsel.ai/mime@1/mime/encoded_words_enforce_charset_encoding_and_word_boundaries
+        hirsel.ai/mime@1/mime/quoted_printable_handles_transport_padding_binary_and_line_width
+      floors: '{".": 16}'
