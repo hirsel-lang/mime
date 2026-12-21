@@ -20,6 +20,7 @@ pkg_v1.Package(
             ("laws.hirsel", "mime"),
             ("conformance.hirsel", "mime"),
             ("multipart_laws.hirsel", "mime"),
+            ("go_mime.hirsel", "mime"),
         ],
         root_limit: Some(67108864),
         grants: [],

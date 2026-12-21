@@ -1,0 +1,558 @@
+// Go net/mime mediatype_test.go tables at go 203c30e5 (BSD-3-Clause, see NOTICES.md),
+// rows 0-89 parseMediaTypeTests, 90-102 badMediaTypeTests, 103-122 formatTests.
+// Go maps are given as lists in sorted key order, matching Go's sorted output.
+type GoRow =
+    GoParse(Bytes, Bytes, List[(Bytes, Bytes)])
+    | GoBad(Bytes)
+    | GoFormat(Bytes, List[(Bytes, Bytes)], Bytes)
+
+type GoOutcome = Exact | Refused(String) | Skipped(String)
+
+const GO_ROWS: u64 = 123
+
+fn go_rows() -> List[GoRow] {
+    [
+        GoParse(b"form-data; name=\"foo\"", b"form-data", [(b"name", b"foo")]),
+        GoParse(b" form-data ; name=foo", b"form-data", [(b"name", b"foo")]),
+        GoParse(b"FORM-DATA;name=\"foo\"", b"form-data", [(b"name", b"foo")]),
+        GoParse(b" FORM-DATA ; name=\"foo\"", b"form-data", [(b"name", b"foo")]),
+        GoParse(b" FORM-DATA ; name=\"foo\"", b"form-data", [(b"name", b"foo")]),
+        GoParse(
+            b"form-data; key=value;  blah=\"value\";name=\"foo\" ",
+            b"form-data",
+            [(b"blah", b"value"), (b"key", b"value"), (b"name", b"foo")],
+        ),
+        GoParse(b"foo; key=val1; key=the-key-appears-again-which-is-bogus", b"", []),
+        GoParse(
+            b"application/x-stuff; title*=us-ascii'en-us'This%20is%20%2A%2A%2Afun%2A%2A%2A",
+            b"application/x-stuff",
+            [(b"title", b"This is ***fun***")],
+        ),
+        GoParse(
+            b"message/external-body; access-type=URL; URL*0=\"ftp://\";URL*1=\"cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar\"",
+            b"message/external-body",
+            [
+                (b"access-type", b"URL"),
+                (b"url", b"ftp://cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar"),
+            ],
+        ),
+        GoParse(
+            b"application/x-stuff; title*0*=us-ascii'en'This%20is%20even%20more%20; title*1*=%2A%2A%2Afun%2A%2A%2A%20; title*2=\"isn't it!\"",
+            b"application/x-stuff",
+            [(b"title", b"This is even more ***fun*** isn't it!")],
+        ),
+        GoParse(b"attachment", b"attachment", []),
+        GoParse(b"ATTACHMENT", b"attachment", []),
+        GoParse(b"attachment; filename=\"foo.html\"", b"attachment", [(b"filename", b"foo.html")]),
+        GoParse(
+            b"attachment; filename=\"0000000000111111111122222\"",
+            b"attachment",
+            [(b"filename", b"0000000000111111111122222")],
+        ),
+        GoParse(
+            b"attachment; filename=\"00000000001111111111222222222233333\"",
+            b"attachment",
+            [(b"filename", b"00000000001111111111222222222233333")],
+        ),
+        GoParse(
+            b"attachment; filename=\"f\\oo.html\"",
+            b"attachment",
+            [(b"filename", b"f\\oo.html")],
+        ),
+        GoParse(
+            b"attachment; filename=\"\\\"quoting\\\" tested.html\"",
+            b"attachment",
+            [(b"filename", b"\"quoting\" tested.html")],
+        ),
+        GoParse(
+            b"attachment; filename=\"Here's a semicolon;.html\"",
+            b"attachment",
+            [(b"filename", b"Here's a semicolon;.html")],
+        ),
+        GoParse(
+            b"attachment; foo=\"bar\"; filename=\"foo.html\"",
+            b"attachment",
+            [(b"filename", b"foo.html"), (b"foo", b"bar")],
+        ),
+        GoParse(
+            b"attachment; foo=\"\\\"\\\\\";filename=\"foo.html\"",
+            b"attachment",
+            [(b"filename", b"foo.html"), (b"foo", b"\"\\")],
+        ),
+        GoParse(b"attachment; FILENAME=\"foo.html\"", b"attachment", [(b"filename", b"foo.html")]),
+        GoParse(b"attachment; filename=foo.html", b"attachment", [(b"filename", b"foo.html")]),
+        GoParse(b"attachment; filename=foo.html ;", b"attachment", [(b"filename", b"foo.html")]),
+        GoParse(b"attachment; filename='foo.html'", b"attachment", [(b"filename", b"'foo.html'")]),
+        GoParse(
+            b"attachment; filename=\"foo-\xc3\xa4.html\"",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4.html")],
+        ),
+        GoParse(
+            b"attachment; filename=\"foo-\xc3\x83\xc2\xa4.html\"",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\x83\xc2\xa4.html")],
+        ),
+        GoParse(
+            b"attachment; filename=\"foo-%41.html\"",
+            b"attachment",
+            [(b"filename", b"foo-%41.html")],
+        ),
+        GoParse(b"attachment; filename=\"50%.html\"", b"attachment", [(b"filename", b"50%.html")]),
+        GoParse(
+            b"attachment; filename=\"foo-%\\41.html\"",
+            b"attachment",
+            [(b"filename", b"foo-%\\41.html")],
+        ),
+        GoParse(b"attachment; name=\"foo-%41.html\"", b"attachment", [(b"name", b"foo-%41.html")]),
+        GoParse(
+            b"attachment; name=\"\xc3\xa4-%41.html\"",
+            b"attachment",
+            [(b"name", b"\xc3\xa4-%41.html")],
+        ),
+        GoParse(
+            b"attachment; filename=\"foo-%c3%a4-%e2%82%ac.html\"",
+            b"attachment",
+            [(b"filename", b"foo-%c3%a4-%e2%82%ac.html")],
+        ),
+        GoParse(b"attachment; filename =\"foo.html\"", b"attachment", [(b"filename", b"foo.html")]),
+        GoParse(b"filename=foo.html", b"", []),
+        GoParse(b"x=y; filename=foo.html", b"", []),
+        GoParse(b"\"foo; filename=bar;baz\"; filename=qux", b"", []),
+        GoParse(b"filename=foo.html, filename=bar.html", b"", []),
+        GoParse(b"; filename=foo.html", b"", []),
+        GoParse(b": inline; attachment; filename=foo.html", b"", []),
+        GoParse(b"inline; attachment; filename=foo.html", b"", []),
+        GoParse(b"attachment; inline; filename=foo.html", b"", []),
+        GoParse(b"attachment; filename=\"foo.html\".txt", b"", []),
+        GoParse(b"attachment; filename=\"bar", b"", []),
+        GoParse(b"attachment; filename=foo\"bar;baz\"qux", b"", []),
+        GoParse(b"attachment; filename=foo.html, attachment; filename=bar.html", b"", []),
+        GoParse(b"attachment; foo=foo filename=bar", b"", []),
+        GoParse(b"attachment; filename=bar foo=foo", b"", []),
+        GoParse(b"attachment filename=bar", b"", []),
+        GoParse(b"filename=foo.html; attachment", b"", []),
+        GoParse(b"attachment; xfilename=foo.html", b"attachment", [(b"xfilename", b"foo.html")]),
+        GoParse(
+            b"attachment; creation-date=\"Wed, 12 Feb 1997 16:29:51 -0500\"",
+            b"attachment",
+            [(b"creation-date", b"Wed, 12 Feb 1997 16:29:51 -0500")],
+        ),
+        GoParse(
+            b"attachment; modification-date=\"Wed, 12 Feb 1997 16:29:51 -0500\"",
+            b"attachment",
+            [(b"modification-date", b"Wed, 12 Feb 1997 16:29:51 -0500")],
+        ),
+        GoParse(b"foobar", b"foobar", []),
+        GoParse(
+            b"attachment; example=\"filename=example.txt\"",
+            b"attachment",
+            [(b"example", b"filename=example.txt")],
+        ),
+        GoParse(
+            b"attachment; filename*=UTF-8''foo-%c3%a4-%e2%82%ac.html",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4-\xe2\x82\xac.html")],
+        ),
+        GoParse(b"attachment; filename*=''foo-%c3%a4-%e2%82%ac.html", b"attachment", []),
+        GoParse(
+            b"attachment; filename*=UTF-8''foo-a%cc%88.html",
+            b"attachment",
+            [(b"filename", b"foo-a\xcc\x88.html")],
+        ),
+        GoParse(
+            b"attachment; filename*= UTF-8''foo-%c3%a4.html",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4.html")],
+        ),
+        GoParse(
+            b"attachment; filename* =UTF-8''foo-%c3%a4.html",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4.html")],
+        ),
+        GoParse(
+            b"attachment; filename*=\"UTF-8''foo-%c3%a4.html\"",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4.html")],
+        ),
+        GoParse(b"attachment; filename*=\"foo%20bar.html\"", b"attachment", []),
+        GoParse(b"attachment; filename*=UTF-8'foo-%c3%a4.html", b"attachment", []),
+        GoParse(b"attachment; filename*=UTF-8''foo%", b"attachment", []),
+        GoParse(b"attachment; filename*=UTF-8''f%oo.html", b"attachment", []),
+        GoParse(
+            b"attachment; filename*=UTF-8''A-%2541.html",
+            b"attachment",
+            [(b"filename", b"A-%41.html")],
+        ),
+        GoParse(
+            b"attachment; filename*0=\"foo.\"; filename*1=\"html\"",
+            b"attachment",
+            [(b"filename", b"foo.html")],
+        ),
+        GoParse(
+            b"attachment; filename*0*=UTF-8''foo-%c3%a4; filename*1=\".html\"",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4.html")],
+        ),
+        GoParse(
+            b"attachment; filename*0=\"foo\"; filename*01=\"bar\"",
+            b"attachment",
+            [(b"filename", b"foo")],
+        ),
+        GoParse(
+            b"attachment; filename*0=\"foo\"; filename*2=\"bar\"",
+            b"attachment",
+            [(b"filename", b"foo")],
+        ),
+        GoParse(b"attachment; filename*1=\"foo.\"; filename*2=\"html\"", b"attachment", []),
+        GoParse(
+            b"attachment; filename*1=\"bar\"; filename*0=\"foo\"",
+            b"attachment",
+            [(b"filename", b"foobar")],
+        ),
+        GoParse(
+            b"attachment; filename=\"foo-ae.html\"; filename*=UTF-8''foo-%c3%a4.html",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4.html")],
+        ),
+        GoParse(
+            b"attachment; filename*=UTF-8''foo-%c3%a4.html; filename=\"foo-ae.html\"",
+            b"attachment",
+            [(b"filename", b"foo-\xc3\xa4.html")],
+        ),
+        GoParse(
+            b"attachment; filename*0*=ISO-8859-15''euro-sign%3d%a4; filename*=ISO-8859-1''currency-sign%3d%a4",
+            b"attachment",
+            [],
+        ),
+        GoParse(
+            b"attachment; foobar=x; filename=\"foo.html\"",
+            b"attachment",
+            [(b"filename", b"foo.html"), (b"foobar", b"x")],
+        ),
+        GoParse(
+            b"form-data; firstname=\"\xd0\x91\xd1\x80\xd1\x8d\xd0\xb4\"; lastname=\"\xd0\xa4\xd0\xb8\xd1\x86\xd0\xbf\xd0\xb0\xd1\x82\xd1\x80\xd0\xb8\xd0\xba\"",
+            b"form-data",
+            [
+                (b"firstname", b"\xd0\x91\xd1\x80\xd1\x8d\xd0\xb4"),
+                (
+                    b"lastname",
+                    b"\xd0\xa4\xd0\xb8\xd1\x86\xd0\xbf\xd0\xb0\xd1\x82\xd1\x80\xd0\xb8\xd0\xba",
+                ),
+            ],
+        ),
+        GoParse(b"foo; bar=\"\"", b"foo", [(b"bar", b"")]),
+        GoParse(
+            b"form-data; name=\"file\"; filename=\"C:\\dev\\go\\robots.txt\"",
+            b"form-data",
+            [(b"filename", b"C:\\dev\\go\\robots.txt"), (b"name", b"file")],
+        ),
+        GoParse(
+            b"form-data; name=\"file\"; filename=\"C:\\\xe6\x96\xb0\xe5\xbb\xba\xe6\x96\x87\xe4\xbb\xb6\xe5\xa4\xb9\\\xe4\xb8\xad\xe6\x96\x87\xe7\xac\xac\xe4\xba\x8c\xe6\xac\xa1\xe6\xb5\x8b\xe8\xaf\x95.mp4\"",
+            b"form-data",
+            [
+                (
+                    b"filename",
+                    b"C:\\\xe6\x96\xb0\xe5\xbb\xba\xe6\x96\x87\xe4\xbb\xb6\xe5\xa4\xb9\\\xe4\xb8\xad\xe6\x96\x87\xe7\xac\xac\xe4\xba\x8c\xe6\xac\xa1\xe6\xb5\x8b\xe8\xaf\x95.mp4",
+                ),
+                (b"name", b"file"),
+            ],
+        ),
+        GoParse(
+            b"message/external-body; access-type=URL;\x0a\x09\x09URL*0=\"ftp://\";\x0a\x09\x09URL*1=\"cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar\";",
+            b"message/external-body",
+            [
+                (b"access-type", b"URL"),
+                (b"url", b"ftp://cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar"),
+            ],
+        ),
+        GoParse(
+            b"text; charset=utf-8; charset=utf-8; format=fixed",
+            b"text",
+            [(b"charset", b"utf-8"), (b"format", b"fixed")],
+        ),
+        GoParse(
+            b"text; charset=utf-8; format=flowed; charset=utf-8",
+            b"text",
+            [(b"charset", b"utf-8"), (b"format", b"flowed")],
+        ),
+        GoParse(b"attachment; filename={file}.png", b"attachment", [(b"filename", b"{file}.png")]),
+        GoParse(
+            b"multipart/form-data; boundary=a; boundary*=utf-8''b",
+            b"multipart/form-data",
+            [(b"boundary", b"a")],
+        ),
+        GoParse(
+            b"multipart/form-data; boundary=a; boundary*0=\"b\"",
+            b"multipart/form-data",
+            [(b"boundary", b"a")],
+        ),
+        GoParse(b"multipart/form-data; boundary*0=\"b\"", b"multipart/form-data", []),
+        GoParse(b"text; charset=utf-8; charset*=utf-8''utf-7", b"text", [(b"charset", b"utf-8")]),
+        GoParse(b"text; charset=utf-8; charset*0=\"utf-7\"", b"text", [(b"charset", b"utf-8")]),
+        GoParse(b"text; charset*0=\"utf-7\"", b"text", []),
+        GoParse(b"text; boundary=a; boundary*0=\"b\"", b"text", [(b"boundary", b"a")]),
+        GoBad(b"bogus ;========="),
+        GoBad(
+            b"application/pdf; x-mac-type=\"3F3F3F3F\"; x-mac-creator=\"3F3F3F3F\" name=\"a.pdf\";",
+        ),
+        GoBad(b"bogus/<script>alert</script>"),
+        GoBad(b"bogus/bogus<script>alert</script>"),
+        GoBad(b"\"attachment\""),
+        GoBad(b"attachment; filename=foo,bar.html"),
+        GoBad(b"attachment; ;filename=foo"),
+        GoBad(b"attachment; filename=foo bar.html"),
+        GoBad(b"attachment; filename=\"foo.html\"; filename=\"bar.html\""),
+        GoBad(b"attachment; filename=foo[1](2).html"),
+        GoBad(b"attachment; filename=foo-\xc3\xa4.html"),
+        GoBad(b"attachment; filename=foo-\xc3\x83\xc2\xa4.html"),
+        GoBad(b"attachment; filename *=UTF-8''foo-%c3%a4.html"),
+        GoFormat(b"noslash", [(b"X", b"Y")], b"noslash; x=Y"),
+        GoFormat(b"foo bar/baz", [], b""),
+        GoFormat(b"foo/bar baz", [], b""),
+        GoFormat(
+            b"attachment",
+            [(b"filename", b"\xc4\x84\xc4\x84\xc5\xbd\xc5\xbd\xc4\x8c\xc4\x8c\xc5\xa0\xc5\xa0")],
+            b"attachment; filename*=utf-8''%C4%84%C4%84%C5%BD%C5%BD%C4%8C%C4%8C%C5%A0%C5%A0",
+        ),
+        GoFormat(
+            b"attachment",
+            [(b"filename", b"\xc3\x81\xc3\x81\xc3\x8a\xc3\x8a\xc3\x87\xc3\x87\xc3\x8e\xc3\x8e")],
+            b"attachment; filename*=utf-8''%C3%81%C3%81%C3%8A%C3%8A%C3%87%C3%87%C3%8E%C3%8E",
+        ),
+        GoFormat(
+            b"attachment",
+            [(b"filename", b"\xe6\x95\xb0\xe6\x8d\xae\xe7\xbb\x9f\xe8\xae\xa1.png")],
+            b"attachment; filename*=utf-8''%E6%95%B0%E6%8D%AE%E7%BB%9F%E8%AE%A1.png",
+        ),
+        GoFormat(b"foo/BAR", [], b"foo/bar"),
+        GoFormat(b"foo/BAR", [(b"X", b"Y")], b"foo/bar; x=Y"),
+        GoFormat(b"foo/BAR", [(b"space", b"With space")], b"foo/bar; space=\"With space\""),
+        GoFormat(b"foo/BAR", [(b"quote", b"With \"quote")], b"foo/bar; quote=\"With \\\"quote\""),
+        GoFormat(
+            b"foo/BAR",
+            [(b"bslash", b"With \\backslash")],
+            b"foo/bar; bslash=\"With \\\\backslash\"",
+        ),
+        GoFormat(
+            b"foo/BAR",
+            [(b"both", b"With \\backslash and \"quote")],
+            b"foo/bar; both=\"With \\\\backslash and \\\"quote\"",
+        ),
+        GoFormat(b"foo/BAR", [(b"", b"empty attribute")], b""),
+        GoFormat(b"foo/BAR", [(b"bad attribute", b"baz")], b""),
+        GoFormat(b"foo/BAR", [(b"Name", b"foo"), (b"name", b"bar")], b""),
+        GoFormat(
+            b"foo/BAR",
+            [(b"nonascii", b"not an ascii character: \xc3\xa4")],
+            b"foo/bar; nonascii*=utf-8''not%20an%20ascii%20character%3A%20%C3%A4",
+        ),
+        GoFormat(
+            b"foo/BAR",
+            [(b"ctl", b"newline: \x0a nil: \x00")],
+            b"foo/bar; ctl*=utf-8''newline%3A%20%0A%20nil%3A%20%00",
+        ),
+        GoFormat(
+            b"foo/bar",
+            [(b"a", b"av"), (b"b", b"bv"), (b"c", b"cv")],
+            b"foo/bar; a=av; b=bv; c=cv",
+        ),
+        GoFormat(b"foo/bar", [(b"0", b"'"), (b"9", b"'")], b"foo/bar; 0='; 9='"),
+        GoFormat(b"foo", [(b"bar", b"")], b"foo; bar=\"\""),
+    ]
+}
+
+fn go_outcome(i: u64) -> GoOutcome {
+    match i {
+        15 => Skipped("LooseBackslash"),
+        22 => Refused("RFC 6266 disposition-parm cannot be empty"),
+        28 => Skipped("LooseBackslash"),
+        55 => Refused("RFC 2231 ext-value needs a charset, two quotes and valid percent escapes"),
+        59 => Refused("RFC 5987 ext-value is never quoted"),
+        60 => Refused("RFC 2231 ext-value needs a charset, two quotes and valid percent escapes"),
+        61 => Refused("RFC 2231 ext-value needs a charset, two quotes and valid percent escapes"),
+        62 => Refused("RFC 2231 ext-value needs a charset, two quotes and valid percent escapes"),
+        63 => Refused("RFC 2231 ext-value needs a charset, two quotes and valid percent escapes"),
+        67 => Refused("RFC 2231 sections start at 0 and are contiguous without leading zeros"),
+        68 => Refused("RFC 2231 sections start at 0 and are contiguous without leading zeros"),
+        69 => Refused("RFC 2231 sections start at 0 and are contiguous without leading zeros"),
+        73 => Refused("RFC 2231 single and continued forms of one parameter are ambiguous"),
+        77 => Skipped("LooseBackslash"),
+        78 => Skipped("LooseBackslash"),
+        79 => Refused("bare LF is not whitespace, unfold before parsing"),
+        80 => Refused("RFC 2045 parameter names are unique"),
+        81 => Refused("RFC 2045 parameter names are unique"),
+        82 => Refused("RFC 9110 tchar excludes braces"),
+        83 => Refused("boundary and charset take no RFC 2231 form"),
+        84 => Refused("boundary and charset take no RFC 2231 form"),
+        85 => Refused("boundary and charset take no RFC 2231 form"),
+        86 => Refused("boundary and charset take no RFC 2231 form"),
+        87 => Refused("boundary and charset take no RFC 2231 form"),
+        88 => Refused("boundary and charset take no RFC 2231 form"),
+        89 => Refused("boundary and charset take no RFC 2231 form"),
+        119 => Refused("control bytes are not RFC 9110 field text"),
+        _ => Exact,
+    }
+}
+
+fn same_params(got: List[(Bytes, Bytes)], want: List[(Bytes, Bytes)]) -> bool {
+    if list.len(got) != list.len(want) {
+        return false
+    }
+    for (k, v) in want {
+        match parameter(got, k) {
+            Some(x) if x == v => {},
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn both_reject(input: Bytes) -> bool {
+    let media = match parse_media_type(input) {
+        Ok(_) => false,
+        Error(_) => true,
+    }
+    let disposition = match parse_content_disposition(input) {
+        Ok(_) => false,
+        Error(_) => true,
+    }
+    media && disposition
+}
+
+fn parsed(input: Bytes, t: Bytes) -> Option[(Bytes, List[(Bytes, Bytes)])] {
+    if std.list.contains(t, b'/') {
+        match parse_media_type(input) {
+            Ok(m) => {
+                let mut s = lower(m.kind)
+                list.push(mut s, b'/')
+                list.append(mut s, lower(m.subtype))
+                Some((s, clone(m.parameters)))
+            },
+            Error(_) => None,
+        }
+    } else {
+        match parse_content_disposition(input) {
+            Ok(d) => Some((lower(d.kind), clone(d.parameters))),
+            Error(_) => None,
+        }
+    }
+}
+
+fn formatted(t: Bytes, p: List[(Bytes, Bytes)]) -> Option[Bytes] {
+    let mut slash: u64 = list.len(t)
+    for j in 0u64 .. list.len(t) {
+        if t[j] == b'/' {
+            slash = j
+        }
+    }
+    let r = if slash < list.len(t) || std.list.contains(t, b' ') {
+        format_media_type(MediaType(
+            kind: clone(list.slice(
+                t,
+                0,
+                if slash < list.len(t) {
+                    slash
+                } else {
+                    list.len(t)
+                },
+            )),
+            subtype: clone(list.slice(
+                t,
+                if slash < list.len(t) {
+                    slash + 1
+                } else {
+                    list.len(t)
+                },
+                list.len(t),
+            )),
+            parameters: clone(p),
+        ))
+    } else {
+        format_content_disposition(ContentDisposition(kind: clone(t), parameters: clone(p)))
+    }
+    match r {
+        Ok(w) => Some(clone(w)),
+        Error(_) => None,
+    }
+}
+
+// Charset labels are case-insensitive; this formatter writes UTF-8 where Go writes utf-8.
+fn upper_utf8_label(want: Bytes) -> Bytes {
+    let mut out = clone(want)
+    let label = b"*=utf-8''"
+    let n = list.len(label)
+    let mut i: u64 = 0
+    while i + n <= list.len(out) {
+        if list.slice(out, i, i + n) == label {
+            for j in 2u64 .. 7u64 {
+                out[i + j] = std.int.to_ascii_upper(out[i + j])
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+fn go_row_holds(row: GoRow) -> bool {
+    match row {
+        GoParse(input, t, p) => if list.len(t) == 0 {
+            both_reject(input)
+        } else {
+            match parsed(input, t) {
+                Some((s, got)) => s == t && same_params(got, p),
+                None => false,
+            }
+        },
+        GoBad(input) => both_reject(input),
+        GoFormat(t, p, want) => match formatted(t, p) {
+            Some(w) => w == upper_utf8_label(want),
+            None => list.len(want) == 0,
+        },
+    }
+}
+
+fn go_row_refused(row: GoRow) -> bool {
+    match row {
+        GoParse(input, _, _) => both_reject(input),
+        GoBad(input) => both_reject(input),
+        GoFormat(t, p, _) => match formatted(t, p) {
+            Some(_) => false,
+            None => true,
+        },
+    }
+}
+
+@test
+pub fn go_mediatype_rows() -> Result[(), String] {
+    let mut searched: u64 = 0
+    let mut refused: u64 = 0
+    let mut skipped: u64 = 0
+    let mut i: u64 = 0
+    for row in go_rows() {
+        match go_outcome(i) {
+            Exact => {
+                if !go_row_holds(row) {
+                    fail("Go mime row \(i) does not give its upstream result")
+                }
+                searched += 1
+            },
+            Refused(why) => {
+                if !go_row_refused(row) {
+                    fail("Go mime row \(i) must be refused: \(why)")
+                }
+                refused += 1
+            },
+            Skipped(_) => {
+                skipped += 1
+            },
+        }
+        i += 1
+    }
+    if i != GO_ROWS || searched != 96 || refused != 23 || skipped != 4 {
+        fail(
+            "Go mime rows: \(i) total, \(searched) searched, \(refused) refused, \(skipped) skipped",
+        )
+    }
+    Ok(())
+}
