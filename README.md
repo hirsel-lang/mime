@@ -31,6 +31,14 @@ byte offset. Invalid extended values fail even when a fallback exists.
 UTF-8, US-ASCII and ISO-8859-1 are supported. Ordinary quoted field bytes
 are opaque.
 
+The parser follows RFC 2045 and RFC 9110, not the repairing algorithm of the
+WHATWG MIME Sniffing standard: where a browser drops a bad or repeated
+parameter, closes an open quote or keeps the last text after one, this parser
+refuses the field. It reads white space around `=` as RFC 2045 mail does, so
+`charset= gbk` is `gbk`. `wpt_mime.hirsel` lists every Web Platform Tests case
+with its outcome here. The package never guesses a type from content: there is
+no byte-pattern sniffing, and `for_extension` knows 30 web extensions.
+
 `mime.format_media_type(m)` and `mime.format_content_disposition(d)`
 validate names and values, preserve parameter order, and emit tokens,
 escaped quoted strings or UTF-8 extended values. For RFC 7578 form-data

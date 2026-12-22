@@ -81,23 +81,53 @@ pub fn refuses_malformed_and_composite_attachment_types_as_unsupported() -> Resu
     Ok(())
 }
 
-/// bug: an asset extension served as application/octet-stream, so a browser refuses a
-/// shader or font fetched by type.
-/// oracle: the registrations. RFC 8081 registers font/ttf, font/woff and font/woff2,
-/// RFC 9239 text/javascript for .js and .mjs, and the W3C WGSL Recommendation text/wgsl.
+/// bug: an asset extension served as application/octet-stream or under another file's type, so
+/// a browser refuses a shader, font or module fetched by type.
+/// oracle: mime-db 1.54.0 (MIT, see NOTICES.md), which lists each pair. Where several types
+/// claim an extension the row takes the one the WHATWG HTML and MIME Sniffing standards name.
 @test
 pub fn extensions_map_to_their_registered_media_types() -> Result[(), String] {
     let rows = [
+        ("html", "text/html"),
+        ("htm", "text/html"),
+        ("css", "text/css"),
+        ("js", "text/javascript"),
+        ("mjs", "text/javascript"),
+        ("json", "application/json"),
+        ("map", "application/json"),
+        ("wasm", "application/wasm"),
+        ("svg", "image/svg+xml"),
+        ("txt", "text/plain"),
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        ("gif", "image/gif"),
+        ("webp", "image/webp"),
+        ("avif", "image/avif"),
+        ("ico", "image/x-icon"),
         ("ttf", "font/ttf"),
         ("woff", "font/woff"),
         ("woff2", "font/woff2"),
-        ("js", "text/javascript"),
-        ("mjs", "text/javascript"),
+        ("mp3", "audio/mpeg"),
+        ("ogg", "audio/ogg"),
+        ("wav", "audio/wav"),
+        ("mp4", "video/mp4"),
+        ("webm", "video/webm"),
+        ("md", "text/markdown"),
+        ("xml", "application/xml"),
+        ("sh", "application/x-sh"),
         ("wgsl", "text/wgsl"),
+        ("webmanifest", "application/manifest+json"),
     ]
     for row in rows {
         if for_extension(row.0) != Some(string.from(row.1)) {
             return Error("\(row.0) does not map to \(row.1)")
+        }
+    }
+    // Callers lowercase first and pass no dot.
+    for other in ["", ".png", "PNG", "png ", "exe"] {
+        if for_extension(other) != None {
+            return Error("\(other) has a type")
         }
     }
     Ok(())

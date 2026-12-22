@@ -18,6 +18,8 @@ jobs:
     with:
       required: |
         hirsel.ai/mime@1/mime/go_mediatype_rows
+        hirsel.ai/mime@1/mime/wpt_media_types_parse_alike_or_are_refused
+        hirsel.ai/mime@1/mime/every_byte_is_judged_by_its_position_in_a_media_type
         hirsel.ai/mime@1/mime/media_parameters_unquote_and_reassemble_before_utf8_validation
         hirsel.ai/mime@1/mime/media_rejects_malformed_and_ambiguous_parameters
         hirsel.ai/mime@1/mime/disposition_prefers_extended_filename_and_rejects_ambiguous_sections
@@ -34,4 +36,4 @@ jobs:
         hirsel.ai/mime@1/mime/multipart_writer_refuses_collisions_and_header_injection
         hirsel.ai/mime@1/mime/nested_mixed_and_alternative_parse_one_level_at_a_time
         hirsel.ai/mime@1/mime/refuses_malformed_and_composite_attachment_types_as_unsupported
-      floors: '{".": 17}'
+      floors: '{".": 19}'

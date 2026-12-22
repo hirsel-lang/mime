@@ -1,0 +1,235 @@
+// Web Platform Tests mimesniff/mime-types/resources/mime-types.json at
+// cd9b3c1510654277cd27fa5ed8ee9637ee0f61a2 (BSD-3-Clause, see NOTICES.md), in upstream order.
+// WHATWG parsing drops what it cannot read. This parser follows RFC 2045 and RFC 9110 and
+// refuses it, so a field never means one thing here and another to a peer.
+type WptRow =
+/// Parses, and formats as upstream serializes it.
+    WptSame(Bytes, Bytes)
+    /// Not valid under the RFCs: upstream repairs it to the second value, this parser refuses.
+    | WptRepaired(Bytes, Bytes)
+    /// RFC 822 white space around `=`, which RFC 2045 mail fields allow: read as the third value.
+    | WptSpaced(Bytes, Bytes, Bytes)
+    /// `*` inside a parameter name is RFC 2231 section syntax here, so it is not a plain name.
+    | WptStarred(Bytes, Bytes)
+    /// Upstream fails as well.
+    | WptFailure(Bytes)
+
+fn wpt_rows() -> List[WptRow] {
+    [
+        WptSame(b"text/html;charset=gbk", b"text/html;charset=gbk"),
+        WptSame(b"TEXT/HTML;CHARSET=GBK", b"text/html;charset=GBK"),
+        WptRepaired(b"text/html;charset=gbk(", b"text/html;charset=\"gbk(\""),
+        WptRepaired(b"text/html;x=(;charset=gbk", b"text/html;x=\"(\";charset=gbk"),
+        WptRepaired(b"text/html;charset=gbk;charset=windows-1255", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;charset=();charset=GBK", b"text/html;charset=\"()\""),
+        WptSpaced(b"text/html;charset =gbk", b"text/html", b"text/html;charset=gbk"),
+        WptSame(b"text/html ;charset=gbk", b"text/html;charset=gbk"),
+        WptSame(b"text/html; charset=gbk", b"text/html;charset=gbk"),
+        WptSpaced(
+            b"text/html;charset= gbk",
+            b"text/html;charset=\" gbk\"",
+            b"text/html;charset=gbk",
+        ),
+        WptSpaced(
+            b"text/html;charset= \"gbk\"",
+            b"text/html;charset=\" \\\"gbk\\\"\"",
+            b"text/html;charset=gbk",
+        ),
+        WptRepaired(b"text/html;charset=\x0bgbk", b"text/html"),
+        WptRepaired(b"text/html;charset=\x0cgbk", b"text/html"),
+        WptRepaired(b"text/html;\x0bcharset=gbk", b"text/html"),
+        WptRepaired(b"text/html;\x0ccharset=gbk", b"text/html"),
+        WptSame(b"text/html;charset='gbk'", b"text/html;charset='gbk'"),
+        WptSame(b"text/html;charset='gbk", b"text/html;charset='gbk"),
+        WptSame(b"text/html;charset=gbk'", b"text/html;charset=gbk'"),
+        WptRepaired(b"text/html;charset=';charset=GBK", b"text/html;charset='"),
+        WptRepaired(b"text/html;test;charset=gbk", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;test=;charset=gbk", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;';charset=gbk", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;\";charset=gbk", b"text/html;charset=gbk"),
+        WptSame(b"text/html ; ; charset=gbk", b"text/html;charset=gbk"),
+        WptSame(b"text/html;;;;charset=gbk", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;charset= \"\x7f;charset=GBK", b"text/html;charset=GBK"),
+        WptRepaired(
+            b"text/html;charset=\"\x7f;charset=foo\";charset=GBK",
+            b"text/html;charset=GBK",
+        ),
+        WptSame(b"text/html;charset=\"gbk\"", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;charset=\"gbk", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;charset=gbk\"", b"text/html;charset=\"gbk\\\"\""),
+        WptSame(b"text/html;charset=\" gbk\"", b"text/html;charset=\" gbk\""),
+        WptSame(b"text/html;charset=\"gbk \"", b"text/html;charset=\"gbk \""),
+        WptSame(b"text/html;charset=\"\\ gbk\"", b"text/html;charset=\" gbk\""),
+        WptSame(b"text/html;charset=\"\\g\\b\\k\"", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;charset=\"gbk\"x", b"text/html;charset=gbk"),
+        WptRepaired(b"text/html;charset=\"\";charset=GBK", b"text/html;charset=\"\""),
+        WptRepaired(b"text/html;charset=\";charset=GBK", b"text/html;charset=\";charset=GBK\""),
+        WptRepaired(b"text/html;charset={gbk}", b"text/html;charset=\"{gbk}\""),
+        WptSame(
+            b"text/html;0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789=x;charset=gbk",
+            b"text/html;0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789=x;charset=gbk",
+        ),
+        WptSame(
+            b"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789/0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
+            b"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789/0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
+        ),
+        WptRepaired(b"text/html;a]=bar;b[=bar;c=bar", b"text/html;c=bar"),
+        WptSame(b"text/html;valid=\";\";foo=bar", b"text/html;valid=\";\";foo=bar"),
+        WptRepaired(b"text/html;in]valid=\";asd=foo\";foo=bar", b"text/html;foo=bar"),
+        WptStarred(
+            b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz/!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz;!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+            b"!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz/!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz;!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz=!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+        ),
+        WptSame(
+            b"x/x;x=\"\x09 !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0\xa1\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe\xbf\xc0\xc1\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xcb\xcc\xcd\xce\xcf\xd0\xd1\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xdb\xdc\xdd\xde\xdf\xe0\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xeb\xec\xed\xee\xef\xf0\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff\"",
+            b"x/x;x=\"\x09 !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0\xa1\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe\xbf\xc0\xc1\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xcb\xcc\xcd\xce\xcf\xd0\xd1\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xdb\xdc\xdd\xde\xdf\xe0\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xeb\xec\xed\xee\xef\xf0\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff\"",
+        ),
+        WptRepaired(b"x/x;test", b"x/x"),
+        WptRepaired(b"x/x;test=\"\\", b"x/x;test=\"\\\\\""),
+        WptRepaired(b"x/x;x= ", b"x/x"),
+        WptRepaired(b"x/x;x=\x09", b"x/x"),
+        WptRepaired(b"x/x\x0a\x0d\x09 ;x=x", b"x/x;x=x"),
+        WptRepaired(b"\x0a\x0d\x09 x/x;x=x\x0a\x0d\x09 ", b"x/x;x=x"),
+        WptRepaired(b"x/x;\x0a\x0d\x09 x=x\x0a\x0d\x09 ;x=y", b"x/x;x=x"),
+        WptRepaired(b"text/html;test=\xff;charset=gbk", b"text/html;test=\"\xff\";charset=gbk"),
+        WptFailure(b"\x0bx/x"),
+        WptFailure(b"\x0cx/x"),
+        WptFailure(b"x/x\x0b"),
+        WptFailure(b"x/x\x0c"),
+        WptFailure(b""),
+        WptFailure(b"\x09"),
+        WptFailure(b"/"),
+        WptFailure(b"bogus"),
+        WptFailure(b"bogus/"),
+        WptFailure(b"bogus/ "),
+        WptFailure(b"bogus/bogus/;"),
+        WptFailure(b"</>"),
+        WptFailure(b"(/)"),
+        WptFailure(b"\xff/\xff"),
+        WptFailure(b"text/html(;doesnot=matter"),
+        WptFailure(b"{/}"),
+        WptFailure(b"text /html"),
+        WptFailure(b"text/ html"),
+        WptFailure(b"\"text/html\""),
+        WptRepaired(b"text/html;charset=gbk;CHARSET=windows-1255", b"text/html;charset=gbk"),
+        WptRepaired(b"x/x;x= ;x=x", b"x/x;x=x"),
+        WptRepaired(b"x/x;x=\x09;x=x", b"x/x;x=x"),
+    ]
+}
+
+/// The WHATWG serialization: `;name=value`, quoted when empty or not a token.
+fn wpt_serialize(m: MediaType) -> Bytes {
+    let mut out = clone(m.kind)
+    list.push(mut out, b'/')
+    list.append(mut out, m.subtype)
+    for (name, value) in m.parameters {
+        list.push(mut out, b';')
+        list.append(mut out, name)
+        list.push(mut out, b'=')
+        let mut plain = !list.is_empty(value)
+        for c in value {
+            if !wpt_token(c) {
+                plain = false
+            }
+        }
+        if plain {
+            list.append(mut out, value)
+            continue
+        }
+        list.push(mut out, b'"')
+        for c in value {
+            if c == b'"' || c == b'\\' {
+                list.push(mut out, b'\\')
+            }
+            list.push(mut out, c)
+        }
+        list.push(mut out, b'"')
+    }
+    out
+}
+
+/// RFC 9110 section 5.6.2 `tchar`.
+fn wpt_token(c: u8) -> bool {
+    std.list.contains(
+        b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+        c,
+    )
+}
+
+fn wpt_round(input: Bytes) -> Option[Bytes] {
+    match parse_media_type(input) {
+        Ok(m) => Some(wpt_serialize(m)),
+        Error(_) => None,
+    }
+}
+
+@test
+pub fn wpt_media_types_parse_alike_or_are_refused() -> Result[(), String] {
+    let rows = wpt_rows()
+    for i in 0u64 .. list.len(rows) {
+        let ok = match rows[i] {
+            WptSame(input, want) => wpt_round(input) == Some(clone(want)),
+            WptSpaced(input, _, want) => wpt_round(input) == Some(clone(want)),
+            WptRepaired(input, _) => wpt_round(input) == None,
+            WptStarred(input, _) => wpt_round(input) == None,
+            WptFailure(input) => wpt_round(input) == None,
+        }
+        if !ok {
+            return Error("row \(i)")
+        }
+    }
+    Ok(())
+}
+
+fn wpt_around(before: Bytes, c: u8, after: Bytes) -> Bytes {
+    let mut out = clone(before)
+    list.push(mut out, c)
+    list.append(mut out, after)
+    out
+}
+
+/// bug: one byte class admitted or refused in the wrong position.
+/// oracle: the shapes of the WPT generated-mime-types.json at the same revision, over all 256
+/// bytes. RFC 9110 `tchar` decides types, names and bare values, and RFC 9110 `quoted-string`
+/// decides quoted ones. Upstream drops a bad parameter and keeps `bonus`; here the field is refused.
+@test
+pub fn every_byte_is_judged_by_its_position_in_a_media_type() -> Result[(), String] {
+    for n in 0u64 .. 256 {
+        let c: u8 = std.int.truncate(n)
+        let token = wpt_token(c)
+        for input in [wpt_around(b"", c, b"/x"), wpt_around(b"x/", c, b"")] {
+            if (wpt_round(input) != None) != token {
+                return Error("type or subtype byte \(n)")
+            }
+        }
+        // `*` starts RFC 2231 section syntax, so it is not a name by itself.
+        let named = parse_media_type(wpt_around(b"x/x;", c, b"=x;bonus=x"))
+        if std.result.is_ok(named) != (token && c != b'*') {
+            return Error("name byte \(n)")
+        }
+        let quotable = c == 9 || (c >= 32 && c != 127 && c != b'"' && c != b'\\')
+        let cases = [
+            (wpt_around(b"x/x;x=", c, b";bonus=x"), token),
+            (wpt_around(b"x/x;x=\"", c, b"\";bonus=x"), quotable),
+        ]
+        for (input, valid) in cases {
+            match parse_media_type(input) {
+                Ok(m) => {
+                    let value = parameter(m.parameters, b"x")
+                    let bonus = parameter(m.parameters, b"bonus")
+                    let kept = match (value, bonus) {
+                        (Some(v), Some(b)) => list.len(v) == 1 && v[0] == c && b == b"x",
+                        _ => false,
+                    }
+                    if !valid || !kept {
+                        return Error("value byte \(n)")
+                    }
+                },
+                Error(_) => if valid {
+                    return Error("refused value byte \(n)")
+                },
+            }
+        }
+    }
+    Ok(())
+}
