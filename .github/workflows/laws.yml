@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
       required: |
         hirsel.ai/mime@1/mime/go_mediatype_rows
@@ -24,4 +24,14 @@ jobs:
         hirsel.ai/mime@1/mime/encoded_words_enforce_charset_encoding_and_word_boundaries
         hirsel.ai/mime@1/mime/quoted_printable_handles_transport_padding_binary_and_line_width
         hirsel.ai/mime@1/mime/extensions_map_to_their_registered_media_types
+        hirsel.ai/mime@1/mime/encodes_rfc_headers_and_chooses_the_negotiated_body_encoding
+        hirsel.ai/mime@1/mime/form_writer_preserves_generated_binary_payloads_and_exact_wire
+        hirsel.ai/mime@1/mime/message_builder_attachments_are_readable_as_nested_mime
+        hirsel.ai/mime@1/mime/multipart_delimiters_preserve_binary_data_at_every_split
+        hirsel.ai/mime@1/mime/multipart_enforces_wire_and_payload_budgets_even_across_chunks
+        hirsel.ai/mime@1/mime/multipart_refuses_truncation_header_ambiguity_and_bad_boundaries
+        hirsel.ai/mime@1/mime/multipart_skips_preamble_epilogue_and_distinguishes_false_prefixes
+        hirsel.ai/mime@1/mime/multipart_writer_refuses_collisions_and_header_injection
+        hirsel.ai/mime@1/mime/nested_mixed_and_alternative_parse_one_level_at_a_time
+        hirsel.ai/mime@1/mime/refuses_malformed_and_composite_attachment_types_as_unsupported
       floors: '{".": 17}'
