@@ -132,3 +132,90 @@ pub fn extensions_map_to_their_registered_media_types() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn transfer_octets_and_latin1_scalars() -> Result[(), String] {
+    let mut raw: Bytes = list.new()
+    let mut expected = string.new()
+    for i in 0u64 .. 256 {
+        let c: u8 = int.narrow(i)
+        list.push(mut raw, c)
+        string.push_char(mut expected, option.unwrap(char.from_u32(int.narrow(i))))
+        let mut line = std.list.filled(33, b'x')
+        line[15] = c
+        if c != 10
+            && ((c < 32 && c != 9) || c > 126)
+            && decode_quoted_printable(line) != Error(InvalidText(15)) {
+            return Error("raw control or high octet at the lane boundary")
+        }
+    }
+    let encoded = encode_quoted_printable(raw, 1024) ?=> |_| "encode all octets"
+    if decode_quoted_printable(encoded) != Ok(clone(raw))
+        || latin1(clone(raw)) != string.as_bytes(expected) {
+        return Error("octet or Latin-1 scalar changed")
+    }
+    if let Error(TooLarge(limit: n)) = encode_quoted_printable(raw, list.len(encoded) - 1) {
+        if n + 1 == list.len(encoded) {
+            return Ok(())
+        }
+    }
+    Error("encoded length bound")
+}
+
+@test
+fn transfer_runs_folds_and_error_offsets() -> Result[(), String] {
+    for n in 0u64 .. 166 {
+        let mut raw = std.list.filled(n, b'x')
+        list.push(mut raw, 255u8)
+        let mut expected: Bytes = list.new()
+        for i in 0u64 .. n {
+            if i > 0 && i % 75 == 0 {
+                list.append(mut expected, b"=\r\n")
+            }
+            list.push(mut expected, b'x')
+        }
+        if n > 0 && (n - 1) % 75 >= 72 {
+            list.append(mut expected, b"=\r\n")
+        }
+        list.append(mut expected, b"=FF")
+        let encoded = encode_quoted_printable(raw, list.len(expected)) ?=> |_| "fold overflow"
+        if encoded != expected || decode_quoted_printable(encoded) != Ok(clone(raw)) {
+            return Error("fold split an escape or changed a byte")
+        }
+        let mut line = clone(b"a= \t\r\n")
+        list.append(mut line, list.slice(raw, 0, n))
+        let pos = list.len(line)
+        for bad in [b"=\n=G0", b"=\n=A", b"=\n=0Z"] {
+            let mut input = clone(line)
+            list.append(mut input, bad)
+            if decode_quoted_printable(input) != Error(InvalidEscape(pos + 2)) {
+                return Error("wrong escaped octet offset after soft break")
+            }
+        }
+        list.append(mut line, b"\x7f0123456789abcdef=Z")
+        if decode_quoted_printable(line) != Error(InvalidText(pos)) {
+            return Error("earlier invalid text lost to later escape")
+        }
+        if n <= 48 {
+            let mut word = clone(b"=?ISO-8859-1?Q?")
+            list.append(mut word, list.slice(raw, 0, n))
+            let at = list.len(word)
+            list.append(mut word, b"_=C9?=")
+            let mut text = string.new()
+            string.push_fill(mut text, 'x', n)
+            string.push(mut text, " É")
+            if decode_header_word(word) != Ok(text) {
+                return Error("Q run or underscore")
+            }
+            word[at + 2] = b'Z'
+            if decode_header_word(word) != Error(InvalidEscape(at + 1)) {
+                return Error("Q escape position")
+            }
+            word[at] = b'?'
+            if decode_header_word(word) != Error(InvalidWord(at)) {
+                return Error("Q delimiter position")
+            }
+        }
+    }
+    Ok(())
+}

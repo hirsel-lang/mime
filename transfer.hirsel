@@ -10,13 +10,47 @@ fn unhex(b: Bytes, i: u64, base: u64) -> Result[u8, ParseError] {
     Ok(hi * 16 + lo)
 }
 
+fn ascii_end(b: Bytes, start: u64) -> u64 noalloc {
+    let mut i = start
+    while list.len(b) - i >= 16 {
+        let v: Simd[u8, 16] = list.lanes(b, i)
+        let high = simd.bitmask(v)
+        if high != 0 {
+            return i + int.widen(int.trailing_zeros(high))
+        }
+        i += 16
+    }
+    while i < list.len(b) && b[i] < 128 {
+        i += 1
+    }
+    i
+}
+
+fn latin1(take data: Bytes) -> Bytes {
+    let n = list.len(data)
+    let mut i = ascii_end(data, 0)
+    if i == n {
+        return take data
+    }
+    let mut out: Bytes = list.with_capacity(n + (n - i))
+    list.append(mut out, list.slice(data, 0, i))
+    while i < n {
+        let c = data[i]
+        list.push(mut out, 0xc0 | (c >> 6))
+        list.push(mut out, 0x80 | (c & 63))
+        i += 1
+        if i < n && data[i] < 128 {
+            let end = ascii_end(data, i)
+            list.append(mut out, list.slice(data, i, end))
+            i = end
+        }
+    }
+    take out
+}
+
 fn decode_charset(charset: Bytes, take data: Bytes, at: u64) -> Result[Bytes, ParseError] {
     if std.http1.equal_ascii(charset, b"iso-8859-1") {
-        let mut s = string.from("")
-        for c in data {
-            string.push_char(mut s, option.unwrap(char.from_u32(int.widen(c))))
-        }
-        return Ok(string.into_bytes(take s))
+        return Ok(latin1(take data))
     }
     if std.http1.equal_ascii(charset, b"us-ascii") {
         if has_high_bytes(data) {
@@ -50,7 +84,7 @@ pub fn decode_header_word(word: Bytes) -> Result[String, ParseError] {
         return Error(InvalidWord(end))
     }
     let text = list.slice(word, start, n - 2)
-    let mut out: Bytes = list.new()
+    let mut out: Bytes = list.with_capacity(list.len(text))
     match std.int.to_ascii_lower(word[end + 1]) {
         b'b' => {
             if !std.base64.decode(mut out, text) {
@@ -68,15 +102,14 @@ pub fn decode_header_word(word: Bytes) -> Result[String, ParseError] {
                     if c < 33 || c > 126 || c == b'?' {
                         return Error(InvalidWord(start + i))
                     }
-                    list.push(
-                        mut out,
-                        if c == b'_' {
-                            b' '
-                        } else {
-                            c
-                        },
-                    )
-                    i += 1
+                    if c == b'_' {
+                        list.push(mut out, b' ')
+                        i += 1
+                    } else {
+                        let end = plain_end(text, i, list.len(text), true)
+                        list.append(mut out, list.slice(text, i, end))
+                        i = end
+                    }
                 }
             }
         },
@@ -92,8 +125,54 @@ pub fn decode_header_word(word: Bytes) -> Result[String, ParseError] {
     Ok(take s)
 }
 
+fn plain_end(b: Bytes, start: u64, end: u64, word: bool) -> u64 noalloc {
+    let mut i = start
+    while end - i >= 16 {
+        let v: Simd[u8, 16] = list.lanes(b, i)
+        let mut stop = simd.lt(v, simd.splat(33u8))
+            | simd.lt(simd.splat(126u8), v)
+            | simd.eq(v, simd.splat(b'='))
+        if word {
+            stop = stop | simd.eq(v, simd.splat(b'?')) | simd.eq(v, simd.splat(b'_'))
+        }
+        let mask = simd.bitmask(stop)
+        if mask != 0 {
+            return i + int.widen(int.trailing_zeros(mask))
+        }
+        i += 16
+    }
+    while i < end {
+        let c = b[i]
+        if c < 33 || c > 126 || c == b'=' || (word && (c == b'?' || c == b'_')) {
+            break
+        }
+        i += 1
+    }
+    i
+}
+
+fn check_text(b: Bytes, start: u64, end: u64) -> Result[(), ParseError] noalloc {
+    let mut i = start
+    while end - i >= 16 {
+        let v: Simd[u8, 16] = list.lanes(b, i)
+        let printable = simd.lt(simd.wrapping_sub(v, simd.splat(32u8)), simd.splat(95u8))
+        let bad = simd.bitmask(printable | simd.eq(v, simd.splat(9u8))) ^ 65535
+        if bad != 0 {
+            return Error(InvalidText(i + int.widen(int.trailing_zeros(bad))))
+        }
+        i += 16
+    }
+    while i < end {
+        if (b[i] < 32 && b[i] != 9) || b[i] > 126 {
+            return Error(InvalidText(i))
+        }
+        i += 1
+    }
+    Ok(())
+}
+
 pub fn decode_quoted_printable(b: Bytes) -> Result[Bytes, ParseError] {
-    let mut out: Bytes = list.new()
+    let mut out: Bytes = list.with_capacity(list.len(b))
     let mut start: u64 = 0
     let n = list.len(b)
     while start < n {
@@ -120,11 +199,13 @@ pub fn decode_quoted_printable(b: Bytes) -> Result[Bytes, ParseError] {
                 list.push(mut out, unhex(list.slice(b, 0, end), i, 0)?)
                 i += 3
             } else {
-                if (b[i] < 32 && b[i] != 9) || b[i] > 126 {
-                    return Error(InvalidText(i))
+                let run_end = match std.list.find_byte(b, i, end, b'=') {
+                    Some(pos) => pos,
+                    None => end,
                 }
-                list.push(mut out, b[i])
-                i += 1
+                check_text(b, i, run_end)?
+                list.append(mut out, list.slice(b, i, run_end))
+                i = run_end
             }
         }
         if lf == n {
@@ -140,33 +221,37 @@ pub fn decode_quoted_printable(b: Bytes) -> Result[Bytes, ParseError] {
 
 fn qp_line(mut out: Buffer, b: Bytes) -> Result[(), Error] {
     let mut width: u64 = 0
-    for x in b {
+    let mut i: u64 = 0
+    while i < list.len(b) {
+        let x = b[i]
         let plain = x >= 33 && x <= 126 && x != b'='
-        let count: u64 = if plain {
-            1
-        } else {
-            3
-        }
-        if width + count > 75 {
+        if width == 75 || (!plain && width > 72) {
             put(mut out, b"=\r\n")?
             width = 0
         }
         if plain {
-            byte(mut out, x)?
+            let end = plain_end(b, i, std.order.min(list.len(b), i + 75 - width), false)
+            put(mut out, list.slice(b, i, end))?
+            width += end - i
+            i = end
         } else {
             let (hi, lo) = std.hex.encode_byte(x, true)
             byte(mut out, b'=')?
             byte(mut out, hi)?
             byte(mut out, lo)?
+            i += 1
+            width += 3
         }
-        width += count
     }
     Ok(())
 }
 
 /// Binary mode preserves every byte, including standalone CR and LF.
 pub fn encode_quoted_printable(b: Bytes, limit: u64) -> Result[Bytes, Error] {
-    let mut out = buffer(limit)
+    let mut out = Buffer(
+        data: list.with_capacity(std.order.min(limit, list.len(b) + list.len(b) / 8)),
+        limit,
+    )
     qp_line(mut out, b)?
     Ok(finish_buffer(take out))
 }
