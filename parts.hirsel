@@ -177,7 +177,7 @@ fn multipart(subtype: String, parts: List[Part], limit: u64) -> Result[Part, Err
         eight = eight || part.eight_bit
     }
     list.push(mut starts, list.len(serialized.data))
-    let seed = digest_hex(hash)
+    let seed = std.sha256.hex_of(std.sha256.finish(hash))
     let prefix = string.slice(seed, 0, 48)
     let mut nonce: u64 = 0
     let mut boundary = boundary_at(prefix, nonce)

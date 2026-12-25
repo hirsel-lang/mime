@@ -78,8 +78,7 @@ fn check_boundary(b: Bytes) -> Result[(), MultipartError] noalloc {
 }
 
 fn form_boundary_char(ch: u8) -> bool noalloc {
-    ch >= b'A' && ch <= b'Z'
-        || ch >= b'a' && ch <= b'z'
+    std.int.is_ascii_alpha(ch)
         || std.int.is_ascii_digit(ch)
         || ch == b' '
         || ch == b'\''
