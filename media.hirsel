@@ -31,15 +31,16 @@ fn skip_ows(text: Bytes, mut at: u64) {
     }
 }
 
-fn read_token(text: Bytes, mut at: u64) -> Result[Bytes, ParseError] {
+fn read_token(text: Bytes, mut at: u64) -> Result[View[Bytes], ParseError] in text {
+    if at == list.len(text) || !std.http1.token(text[at]) {
+        return Error(InvalidToken(at))
+    }
     let start = at
+    at += 1
     while at < list.len(text) && std.http1.token(text[at]) {
         at += 1
     }
-    if at == start {
-        return Error(InvalidToken(at))
-    }
-    Ok(clone(list.slice(text, start, at)))
+    Ok(list.slice(text, start, at))
 }
 
 fn lower(text: Bytes) -> Bytes {
@@ -294,7 +295,11 @@ fn read_parameters(
             }
             read_quoted(text, mut at)?
         } else {
-            read_token(text, mut at)?
+            clone(read_token(text, mut at)?)
+        }
+        skip_ows(text, mut at)
+        if at == n && star == size && list.len(groups) == 0 {
+            return Ok([(take key, take value)])
         }
         let index: u64 = match map.get(indices, name) {
             Some(i) => clone(i),
@@ -320,7 +325,6 @@ fn read_parameters(
             Piece(value: take value, encoded, at: pos),
             start,
         )?
-        skip_ows(text, mut at)
     }
     let mut out: List[(Bytes, Bytes)] = list.new()
     for take group in take groups {
@@ -334,6 +338,9 @@ fn read_parameters(
 fn media_field(text: Bytes, mode: ParameterMode) -> Result[MediaType, ParseError] {
     let mut at: u64 = 0
     skip_ows(text, mut at)
+    if at == list.len(text) {
+        return Error(InvalidToken(at))
+    }
     let kind = lower(read_token(text, mut at)?)
     expect_byte(text, mut at, b'/')?
     let subtype = lower(read_token(text, mut at)?)
