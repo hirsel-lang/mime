@@ -320,3 +320,126 @@ pub fn form_writer_preserves_generated_binary_payloads_and_exact_wire() -> Resul
         _ => Error("form header injection"),
     }
 }
+
+@test
+pub fn multipart_clamps_speculative_lines_at_every_split() -> Result[(), String] {
+    for payload in [b"", b"abc", b"\r", b"x\r\n--abc \tX", b"y\n--ab\n--abc-"] {
+        let mut raw: Bytes = b"--abc\r\n\r\n"
+        list.append(mut raw, payload)
+        list.append(mut raw, b"\r\n--abc-- \t\r\n")
+        let mut caps = budgets()
+        caps.max_part_bytes = list.len(payload)
+        for split in 0u64 .. list.len(raw) + 1 {
+            let mut reader = multipart_reader(b"abc", caps) ?=> |_| "reader"
+            let mut parts: List[MultipartPart] = list.new()
+            multipart_feed(mut reader, list.slice(raw, 0, split), mut parts) ?=> |_| "prefix"
+            if list.len(reader.part.body) > caps.max_part_bytes {
+                return Error("retained speculative bytes past the body limit")
+            }
+            multipart_feed(mut reader, list.slice(raw, split, list.len(raw)), mut parts)
+                ?=> |_| "suffix"
+            multipart_finish(take reader, mut parts) ?=> |_| "finish"
+            if list.len(parts) != 1 || parts[0].body != payload {
+                return Error("body changed at exact limit")
+            }
+        }
+        if list.len(payload) > 0 {
+            caps.max_part_bytes -= 1
+            if !refuses(raw, caps, MultipartPartLimit) {
+                return Error("accepted an oversized body")
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn multipart_writer_matches_singleton_names_case_insensitively() -> Result[(), String] {
+    let names = [
+        b"Content-Type",
+        b"Content-Disposition",
+        b"Content-Transfer-Encoding",
+        b"Content-Length",
+        b"Content-ID",
+    ]
+    let mut p = empty_part()
+    for name in names {
+        list.push(mut p.headers, (clone(name), b"v"))
+    }
+    list.push(mut p.headers, (b"X", b"a"))
+    list.push(mut p.headers, (b"x", b"b"))
+    let mut parts: List[MultipartPart] = list.new()
+    list.push(mut parts, take p)
+    let wire = format_multipart(b"abc", parts, budgets()) ?=> |_| "distinct headers"
+    let parsed = mixed(wire, budgets()) ?=> |_| "parse headers"
+    if list.len(parsed) != 1 || parsed[0].headers != parts[0].headers {
+        return Error("changed repeated fields")
+    }
+    for name in names {
+        list.push(mut parts[0].headers, (lower(name), b"duplicate"))
+        match format_multipart(b"abc", parts, budgets()) {
+            Error(DuplicateHeader) => (),
+            _ => {
+                return Error("accepted a repeated singleton")
+            },
+        }
+        let _ = list.pop(mut parts[0].headers)
+    }
+    Ok(())
+}
+
+@test
+pub fn generated_boundary_checks_fields_and_body_across_framing() -> Result[(), String] {
+    let mut parts: List[Part] = list.new()
+    let p = text_part("text/plain", "hello", false, 4096) ?=> |_| "text"
+    list.push(mut parts, take p)
+    let prefix = "702fd521a55884d52d5ec9aeec32ec5527427e212314ff48"
+    let marker = boundary_at(prefix, 0)
+    parts[0].disposition = Some("attachment; filename=\"\(marker)\"")
+    let mixed = multipart("mixed", parts, 4096) ?=> |_| "mixed"
+    let next = boundary_at(prefix, 1)
+    if mixed.content_type != "multipart/mixed; boundary=\"\(next)\"" {
+        return Error("generated boundary collided with a folded header")
+    }
+    for split in 0u64 .. list.len(string.as_bytes(marker)) + 1 {
+        let needle = string.as_bytes(marker)
+        parts[0].disposition = Some(clone(string.slice(marker, 0, split)))
+        parts[0].data = clone(list.slice(needle, split, list.len(needle)))
+        let mut wire = buffer(4096)
+        append_part(mut wire, parts[0]) ?=> |_| "serialize"
+        if parts_contain_boundary(parts, needle) != contains_boundary(wire.data, needle) {
+            return Error("boundary search ignored header/body framing")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn attachment_limits_include_base64_padding_and_line_breaks() -> Result[(), String] {
+    for (
+        n,
+        tail,
+    ) in [
+        (56u64, b"AAA=\r\n"),
+        (57u64, b"AAAA\r\n"),
+        (58u64, b"AAAA\r\nAA==\r\n"),
+        (59u64, b"AAAA\r\nAAA=\r\n"),
+        (60u64, b"AAAA\r\nAAAA\r\n"),
+    ] {
+        let a = Attachment(filename: "f", media_type: "image/png", data: std.list.filled(n, 0u8))
+        let mut expected = std.list.filled(72, b'A')
+        list.append(mut expected, tail)
+        let size = list.len(expected)
+        let part = attachment_part(a, size) ?=> |_| "exact attachment cap"
+        if part.data != expected {
+            return Error("changed base64 wrapping")
+        }
+        match attachment_part(a, size - 1) {
+            Error(TooLarge(limit: l)) if l == size - 1 => (),
+            _ => {
+                return Error("attachment crossed byte limit")
+            },
+        }
+    }
+    Ok(())
+}

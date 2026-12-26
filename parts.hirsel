@@ -117,10 +117,13 @@ fn attachment_part(a: Attachment, limit: u64) -> Result[Part, Error] {
     valid_media_type(a.media_type)?
     let d = disposition(a, limit)?
     let end = list.len(a.data)
-    if end > limit {
+    let breaks = int.div_ceil(end, 57) * 2
+    let groups = int.div_ceil(end, 3)
+    if breaks > limit || groups > (limit - breaks) / 4 {
         return Error(TooLarge(limit: limit))
     }
     let mut out = buffer(limit)
+    list.reserve(mut out.data, groups * 4 + breaks)
     let mut at: u64 = 0
     while at < end {
         let size: u64 = if end - at > 57 {
@@ -165,23 +168,34 @@ fn boundary_at(prefix: String, nonce: u64) -> String {
     take boundary
 }
 
+fn parts_contain_boundary(parts: List[Part], boundary: Bytes) -> bool {
+    for part in parts {
+        if contains_boundary(string.as_bytes(part.content_type), boundary)
+            || contains_boundary(part.coding, boundary)
+            || contains_boundary(part.data, boundary) {
+            return true
+        }
+        if let Some(d) = part.disposition {
+            if contains_boundary(string.as_bytes(d), boundary) {
+                return true
+            }
+        }
+    }
+    false
+}
+
 fn multipart(subtype: String, parts: List[Part], limit: u64) -> Result[Part, Error] {
     let mut hash = std.sha256.start()
-    let mut serialized = buffer(limit)
-    let mut starts: List[u64] = list.new()
     let mut eight = false
     for part in parts {
-        list.push(mut starts, list.len(serialized.data))
-        append_part(mut serialized, part)?
         hash_bytes(mut hash, part.data)
         eight = eight || part.eight_bit
     }
-    list.push(mut starts, list.len(serialized.data))
     let seed = std.sha256.hex_of(std.sha256.finish(hash))
     let prefix = string.slice(seed, 0, 48)
     let mut nonce: u64 = 0
     let mut boundary = boundary_at(prefix, nonce)
-    while contains_boundary(serialized.data, string.as_bytes(boundary)) {
+    while parts_contain_boundary(parts, string.as_bytes(boundary)) {
         nonce += 1
         boundary = boundary_at(prefix, nonce)
     }
@@ -192,11 +206,11 @@ fn multipart(subtype: String, parts: List[Part], limit: u64) -> Result[Part, Err
     string.push(mut content_type, "\"")
     let mut out = buffer(limit)
     let marker = string.as_bytes(boundary)
-    for i in 0u64 .. list.len(parts) {
+    for part in parts {
         put(mut out, b"--")?
         put(mut out, marker)?
         put(mut out, b"\r\n")?
-        put(mut out, list.slice(serialized.data, starts[i], starts[i + 1]))?
+        append_part(mut out, part)?
         put(mut out, b"\r\n")?
     }
     put(mut out, b"--")?
