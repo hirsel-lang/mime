@@ -31,47 +31,64 @@ fn skip_ows(text: Bytes, mut at: u64) {
     }
 }
 
+fn token_char(c: u8) -> bool noalloc {
+    alnum(c) || c == b'-' || std.http1.token(c)
+}
+
 fn read_token(text: Bytes, mut at: u64) -> Result[View[Bytes], ParseError] in text {
-    if at == list.len(text) || !std.http1.token(text[at]) {
+    if at == list.len(text) || !token_char(text[at]) {
         return Error(InvalidToken(at))
     }
     let start = at
-    at += 1
-    while at < list.len(text) && std.http1.token(text[at]) {
-        at += 1
+    let mut end = start + 1
+    while end < list.len(text) && token_char(text[end]) {
+        end += 1
     }
-    Ok(list.slice(text, start, at))
+    at = end
+    Ok(list.slice(text, start, end))
 }
 
 fn lower(text: Bytes) -> Bytes {
-    let mut out: Bytes = list.with_capacity(list.len(text))
-    for c in text {
-        list.push(mut out, std.int.to_ascii_lower(c))
+    let mut out = clone(text)
+    for i in 0u64 .. list.len(out) {
+        if out[i] >= b'A' && out[i] <= b'Z' {
+            out[i] |= 32
+        }
     }
     take out
 }
 
 fn read_quoted(text: Bytes, mut at: u64) -> Result[Bytes, ParseError] {
-    at += 1
+    let n = list.len(text)
     let mut out: Bytes = list.new()
-    let mut start = at
-    while at < list.len(text) {
-        if text[at] == b'"' {
-            list.append(mut out, list.slice(text, start, at))
-            at += 1
+    let mut start = at + 1
+    let mut i = start
+    while i < n {
+        let c = text[i]
+        if c > b'"' && c != b'\\' && c != 127 {
+            i += 1
+            continue
+        }
+        if c == b'"' {
+            at = i + 1
+            let tail = list.slice(text, start, i)
+            if list.len(out) == 0 {
+                return Ok(clone(tail))
+            }
+            list.append(mut out, tail)
             return Ok(take out)
         }
-        if text[at] == b'\\' {
-            list.append(mut out, list.slice(text, start, at))
-            at += 1
-            start = at
+        if c == b'\\' {
+            list.append(mut out, list.slice(text, start, i))
+            i += 1
+            start = i
         }
-        if at == list.len(text) || (text[at] < 32 && text[at] != 9) || text[at] == 127 {
-            return Error(InvalidQuotedString(at))
+        if i == n || (text[i] < 32 && text[i] != 9) || text[i] == 127 {
+            return Error(InvalidQuotedString(i))
         }
-        at += 1
+        i += 1
     }
-    Error(InvalidQuotedString(at))
+    Error(InvalidQuotedString(i))
 }
 
 fn expect_byte(text: Bytes, mut at: u64, byte: u8) -> Result[(), ParseError] {
@@ -101,7 +118,7 @@ type ParameterGroup {
 const ATTRIBUTE_CHARS: Inline[bool, 256] = atom_chars(b"!#$&+-.^_`|~")
 
 fn attribute_char(c: u8) -> bool {
-    ATTRIBUTE_CHARS[c]
+    alnum(c) || ATTRIBUTE_CHARS[c]
 }
 
 fn filename_chars() -> Inline[bool, 256] noalloc {
@@ -163,7 +180,7 @@ fn extended_bytes(mut out: Bytes, piece: Piece, first: bool) -> Result[Bytes, Pa
     Ok(take charset)
 }
 
-fn resolve_group(take group: ParameterGroup) -> Result[Bytes, ParseError] {
+fn resolve_group(take group: ParameterGroup) -> Result[(Bytes, Bytes), ParseError] {
     let mut data: Bytes = list.new()
     let mut charset: Bytes = list.new()
     if let Some(piece) = group.extended {
@@ -188,7 +205,7 @@ fn resolve_group(take group: ParameterGroup) -> Result[Bytes, ParseError] {
         }
     } else {
         let ParameterGroup(
-            name: _,
+            name: take name,
             at: pos,
             simple: take fallback,
             extended: _,
@@ -197,16 +214,16 @@ fn resolve_group(take group: ParameterGroup) -> Result[Bytes, ParseError] {
         let Some(take simple) = take fallback else {
             return Error(InvalidContinuation(pos))
         }
-        return Ok(take simple)
+        return Ok((take name, take simple))
     }
-    if list.len(charset) == 0 {
-        return Ok(take data)
+    if list.len(charset) != 0 {
+        data = decode_charset(charset, take data, group.at)?
+        if !std.http1.valid_field(group.name, data) {
+            return Error(InvalidText(group.at))
+        }
     }
-    let decoded = decode_charset(charset, take data, group.at)?
-    if !std.http1.valid_field(group.name, decoded) {
-        return Error(InvalidText(group.at))
-    }
-    Ok(take decoded)
+    let ParameterGroup(name: take name, at: _, simple: _, extended: _, sections: _) = take group
+    Ok((take name, take data))
 }
 
 fn add_piece(
@@ -254,15 +271,35 @@ fn add_piece(
     Ok(())
 }
 
+const LINEAR_GROUPS: u64 = 8
+
+fn find_group(groups: List[ParameterGroup], indices: Map[Bytes, u64], name: Bytes) -> Option[u64] {
+    if list.len(groups) > LINEAR_GROUPS {
+        let Some(i) = map.get(indices, name) else {
+            return None
+        }
+        return Some(clone(i))
+    }
+    for i in 0u64 .. list.len(groups) {
+        if groups[i].name == name {
+            return Some(i)
+        }
+    }
+    None
+}
+
 fn read_parameters(
     text: Bytes,
     mut at: u64,
     mode: ParameterMode,
 ) -> Result[List[(Bytes, Bytes)], ParseError] {
     let n = list.len(text)
+    skip_ows(text, mut at)
+    if at == n {
+        return Ok(list.new())
+    }
     let mut indices: Map[Bytes, u64] = map.new()
     let mut groups: List[ParameterGroup] = list.new()
-    skip_ows(text, mut at)
     while at < n {
         expect_byte(text, mut at, b';')?
         skip_ows(text, mut at)
@@ -301,11 +338,18 @@ fn read_parameters(
         if at == n && star == size && list.len(groups) == 0 {
             return Ok([(take key, take value)])
         }
-        let index: u64 = match map.get(indices, name) {
-            Some(i) => clone(i),
+        let index = match find_group(groups, indices, name) {
+            Some(i) => i,
             None => {
                 let i = list.len(groups)
-                map.insert(mut indices, clone(name), i)
+                if i == LINEAR_GROUPS {
+                    for j in 0u64 .. i {
+                        map.insert(mut indices, clone(groups[j].name), j)
+                    }
+                }
+                if i >= LINEAR_GROUPS {
+                    map.insert(mut indices, clone(name), i)
+                }
                 list.push(
                     mut groups,
                     ParameterGroup(
@@ -326,11 +370,9 @@ fn read_parameters(
             start,
         )?
     }
-    let mut out: List[(Bytes, Bytes)] = list.new()
+    let mut out: List[(Bytes, Bytes)] = list.with_capacity(list.len(groups))
     for take group in take groups {
-        let name = clone(group.name)
-        let value = resolve_group(take group)?
-        list.push(mut out, (take name, take value))
+        list.push(mut out, resolve_group(take group)?)
     }
     Ok(take out)
 }

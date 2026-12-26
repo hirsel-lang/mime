@@ -1,9 +1,20 @@
+fn hex_value(c: u8) -> u8 noalloc {
+    if c >= b'0' && c <= b'9' {
+        return c - b'0'
+    }
+    let letter = c | 32
+    if letter >= b'a' && letter <= b'f' {
+        return letter - b'a' + 10
+    }
+    255
+}
+
 fn unhex(b: Bytes, i: u64, base: u64) -> Result[u8, ParseError] {
     if list.len(b) - i < 3 {
         return Error(InvalidEscape(base + i))
     }
-    let hi = std.hex.digit(b[i + 1])
-    let lo = std.hex.digit(b[i + 2])
+    let hi = hex_value(b[i + 1])
+    let lo = hex_value(b[i + 2])
     if hi > 15 || lo > 15 {
         return Error(InvalidEscape(base + i))
     }
@@ -151,71 +162,103 @@ fn plain_end(b: Bytes, start: u64, end: u64, word: bool) -> u64 noalloc {
     i
 }
 
-fn check_text(b: Bytes, start: u64, end: u64) -> Result[(), ParseError] noalloc {
+fn text_end(b: Bytes, start: u64) -> u64 noalloc {
+    let n = list.len(b)
     let mut i = start
-    while end - i >= 16 {
+    while n - i >= 16 {
         let v: Simd[u8, 16] = list.lanes(b, i)
-        let printable = simd.lt(simd.wrapping_sub(v, simd.splat(32u8)), simd.splat(95u8))
-        let bad = simd.bitmask(printable | simd.eq(v, simd.splat(9u8))) ^ 65535
-        if bad != 0 {
-            return Error(InvalidText(i + int.widen(int.trailing_zeros(bad))))
+        let text = simd.lt(simd.wrapping_sub(v, simd.splat(32u8)), simd.splat(95u8))
+            | simd.eq(v, simd.splat(9u8))
+        let stop = simd.bitmask(text ^ simd.eq(v, simd.splat(b'='))) ^ 65535
+        if stop != 0 {
+            return i + int.widen(int.trailing_zeros(stop))
         }
         i += 16
     }
-    while i < end {
-        if (b[i] < 32 && b[i] != 9) || b[i] > 126 {
-            return Error(InvalidText(i))
-        }
+    while i < n && b[i] <= 126 && b[i] != b'=' && (b[i] >= 32 || b[i] == 9) {
         i += 1
     }
-    Ok(())
+    i
+}
+
+fn line_break(b: Bytes, at: u64) -> u64 noalloc {
+    let n = list.len(b)
+    if at < n && b[at] == b'\n' {
+        1
+    } else if at < n && n - at >= 2 && b[at] == b'\r' && b[at + 1] == b'\n' {
+        2
+    } else {
+        0
+    }
+}
+
+fn keep_run(mut out: Bytes, mut size: u64, b: Bytes, start: u64, end: u64) {
+    if size < start && start < end {
+        list.copy_from_slice(mut out, size, list.slice(b, start, end))
+    }
+    size += end - start
 }
 
 pub fn decode_quoted_printable(b: Bytes) -> Result[Bytes, ParseError] {
-    let mut out: Bytes = list.with_capacity(list.len(b))
-    let mut start: u64 = 0
     let n = list.len(b)
-    while start < n {
-        let lf = match std.list.find_byte(b, start, n, b'\n') {
-            Some(i) => i,
-            None => n,
-        }
-        let line = if lf < n && lf > start && b[lf - 1] == b'\r' {
-            lf - 1
-        } else {
-            lf
-        }
-        let mut end = line
-        while end > start && whitespace(b[end - 1]) {
-            end -= 1
-        }
-        let soft = lf < n && end > start && b[end - 1] == b'='
-        if soft {
-            end -= 1
-        }
-        let mut i = start
-        while i < end {
-            if b[i] == b'=' {
-                list.push(mut out, unhex(list.slice(b, 0, end), i, 0)?)
-                i += 3
-            } else {
-                let run_end = match std.list.find_byte(b, i, end, b'=') {
-                    Some(pos) => pos,
-                    None => end,
-                }
-                check_text(b, i, run_end)?
-                list.append(mut out, list.slice(b, i, run_end))
-                i = run_end
-            }
-        }
-        if lf == n {
-            break
-        }
-        if !soft {
-            list.append(mut out, list.slice(b, line, lf + 1))
-        }
-        start = lf + 1
+    if n == 0 {
+        return Ok(list.new())
     }
+    let mut out = clone(b)
+    let mut size: u64 = 0
+    let mut start: u64 = 0
+    let mut i: u64 = 0
+    while i < n {
+        if b[i] == b'=' {
+            keep_run(mut out, mut size, b, start, i)
+            while n - i >= 3 && b[i] == b'=' {
+                let hi = hex_value(b[i + 1])
+                let lo = hex_value(b[i + 2])
+                if hi | lo > 15 {
+                    break
+                }
+                out[size] = hi * 16 + lo
+                size += 1
+                i += 3
+            }
+            start = i
+            if i == n || b[i] != b'=' {
+                continue
+            }
+            let escape = i
+            i += 1
+            while i < n && whitespace(b[i]) {
+                i += 1
+            }
+            let width = line_break(b, i)
+            if width == 0 {
+                return Error(InvalidEscape(escape))
+            }
+            i += width
+            start = i
+            continue
+        }
+        let stop = text_end(b, i)
+        if stop < n && b[stop] == b'=' {
+            i = stop
+            continue
+        }
+        let width = line_break(b, stop)
+        if stop < n && width == 0 {
+            return Error(InvalidText(stop))
+        }
+        let mut end = stop
+        while end > i && whitespace(b[end - 1]) {
+            end -= 1
+        }
+        if end < stop {
+            keep_run(mut out, mut size, b, start, end)
+            start = stop
+        }
+        i = stop + width
+    }
+    keep_run(mut out, mut size, b, start, n)
+    list.truncate(mut out, size)
     Ok(take out)
 }
 
