@@ -1,11 +1,24 @@
 pub type MailboxError: key = InvalidMailbox(u64) | NonAsciiMailbox
 
-fn alnum(b: u8) -> bool {
+fn alnum(b: u8) -> bool noalloc {
     std.int.is_ascii_alpha(b) || std.int.is_ascii_digit(b)
 }
 
+fn atom_chars(punctuation: Bytes) -> Inline[bool, 256] noalloc {
+    let mut allowed: Inline[bool, 256] = [false; 256]
+    for i in 0u64 .. 128 {
+        allowed[i] = alnum(int.narrow(i))
+    }
+    for c in punctuation {
+        allowed[c] = true
+    }
+    allowed
+}
+
+const ATEXT_CHARS: Inline[bool, 256] = atom_chars(b"!#$%&'*+-/=?^_`{|}~")
+
 fn atext(b: u8) -> bool {
-    alnum(b) || std.list.contains(b"!#$%&'*+-/=?^_`{|}~", b)
+    ATEXT_CHARS[b]
 }
 
 fn quoted_end(b: Bytes) -> Result[u64, MailboxError] {
@@ -110,16 +123,16 @@ fn literal(b: Bytes, start: u64) -> Result[(), MailboxError] {
 pub fn validate_mailbox(address: String) -> Result[u64, MailboxError] {
     let b = string.as_bytes(address)
     let end = list.len(b)
+    let mut high: u8 = 0
     for i in 0u64 .. end {
         let x = b[i]
+        high |= x
         if x == 0 || x == 10 || x == 13 || x == b'<' || x == b'>' || i >= 254 {
             return Error(InvalidMailbox(i))
         }
     }
-    for x in b {
-        if x >= 128 {
-            return Error(NonAsciiMailbox)
-        }
+    if high >= 128 {
+        return Error(NonAsciiMailbox)
     }
     if end == 0 {
         return Error(InvalidMailbox(0))

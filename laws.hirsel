@@ -15,6 +15,36 @@ fn example(text: String) -> Message {
     )
 }
 
+fn attribute_char_reference(c: u8) -> bool {
+    std.int.is_ascii_alpha(c) || std.int.is_ascii_digit(c) || std.list.contains(b"!#$&+-.^_`|~", c)
+}
+
+fn filename_char_reference(c: u8) -> bool {
+    c >= 32 && c != 127 && !std.list.contains(b":*?\"<>|", c)
+}
+
+fn atext_reference(c: u8) -> bool {
+    (std.int.is_ascii_alpha(c) || std.int.is_ascii_digit(c))
+        || std.list.contains(b"!#$%&'*+-/=?^_`{|}~", c)
+}
+
+@test
+fn byte_classification_luts_match_linear_references() -> Result[(), String] {
+    for i in 0u64 .. 256 {
+        let c: u8 = int.narrow(i)
+        if attribute_char(c) != attribute_char_reference(c) {
+            return Error("attribute byte classification changed")
+        }
+        if filename_char(c) != filename_char_reference(c) {
+            return Error("filename byte classification changed")
+        }
+        if atext(c) != atext_reference(c) {
+            return Error("atext byte classification changed")
+        }
+    }
+    Ok(())
+}
+
 @test
 pub fn encodes_rfc_headers_and_chooses_the_negotiated_body_encoding() -> Result[(), String] {
     let m = example("café\n.\rline")

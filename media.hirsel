@@ -53,18 +53,21 @@ fn lower(text: Bytes) -> Bytes {
 fn read_quoted(text: Bytes, mut at: u64) -> Result[Bytes, ParseError] {
     at += 1
     let mut out: Bytes = list.new()
+    let mut start = at
     while at < list.len(text) {
         if text[at] == b'"' {
+            list.append(mut out, list.slice(text, start, at))
             at += 1
             return Ok(take out)
         }
         if text[at] == b'\\' {
+            list.append(mut out, list.slice(text, start, at))
             at += 1
+            start = at
         }
         if at == list.len(text) || (text[at] < 32 && text[at] != 9) || text[at] == 127 {
             return Error(InvalidQuotedString(at))
         }
-        list.push(mut out, text[at])
         at += 1
     }
     Error(InvalidQuotedString(at))
@@ -94,8 +97,28 @@ type ParameterGroup {
     sections: Map[u64, Piece]
 }
 
+const ATTRIBUTE_CHARS: Inline[bool, 256] = atom_chars(b"!#$&+-.^_`|~")
+
 fn attribute_char(c: u8) -> bool {
-    alnum(c) || std.list.contains(b"!#$&+-.^_`|~", c)
+    ATTRIBUTE_CHARS[c]
+}
+
+fn filename_chars() -> Inline[bool, 256] noalloc {
+    let mut allowed: Inline[bool, 256] = [true; 256]
+    for i in 0u64 .. 32 {
+        allowed[i] = false
+    }
+    allowed[127] = false
+    for c in b":*?\"<>|" {
+        allowed[c] = false
+    }
+    allowed
+}
+
+const FILENAME_CHARS: Inline[bool, 256] = filename_chars()
+
+fn filename_char(c: u8) -> bool {
+    FILENAME_CHARS[c]
 }
 
 fn extended_bytes(mut out: Bytes, piece: Piece, first: bool) -> Result[Bytes, ParseError] {
@@ -126,8 +149,12 @@ fn extended_bytes(mut out: Bytes, piece: Piece, first: bool) -> Result[Bytes, Pa
             list.push(mut out, unhex(b, i, piece.at)?)
             i += 3
         } else if attribute_char(b[i]) {
-            list.push(mut out, b[i])
+            let start = i
             i += 1
+            while i < n && attribute_char(b[i]) {
+                i += 1
+            }
+            list.append(mut out, list.slice(b, start, i))
         } else {
             return Error(InvalidExtendedValue(piece.at + i))
         }
@@ -346,15 +373,22 @@ pub fn parameter(fields: List[(Bytes, Bytes)], name: Bytes) -> Option[View[Bytes
 
 fn write_extended(mut out: Buffer, value: Bytes) -> Result[(), Error] {
     put(mut out, b"*=UTF-8''")?
-    for c in value {
-        if attribute_char(c) {
-            byte(mut out, c)?
-        } else {
+    let mut start: u64 = 0
+    for i in 0u64 .. list.len(value) {
+        let c = value[i]
+        if !attribute_char(c) {
+            if start < i {
+                put(mut out, list.slice(value, start, i))?
+            }
             let (hi, lo) = std.hex.encode_byte(c, true)
             byte(mut out, b'%')?
             byte(mut out, hi)?
             byte(mut out, lo)?
+            start = i + 1
         }
+    }
+    if start < list.len(value) {
+        put(mut out, list.slice(value, start, list.len(value)))?
     }
     Ok(())
 }
@@ -422,30 +456,34 @@ pub fn format_content_disposition(d: ContentDisposition) -> Result[Bytes, ParseE
 
 /// Strip directory components and refuse ambiguous or reserved basenames.
 pub fn safe_filename(filename: Bytes) -> Option[Bytes] {
-    let mut start: u64 = 0
     let n = list.len(filename)
-    for i in 0u64 .. n {
-        if filename[i] == b'/' || filename[i] == b'\\' {
-            start = i + 1
+    if n == 0 || filename[n - 1] == b'.' || filename[n - 1] == b' ' {
+        return None
+    }
+    let mut start = n
+    while start > 0 {
+        let c = filename[start - 1]
+        if c == b'/' || c == b'\\' {
+            break
         }
-    }
-    if start == n || filename[n - 1] == b'.' || filename[n - 1] == b' ' {
-        return None
-    }
-    let name = list.slice(filename, start, n)
-    if !string.is_utf8(name) {
-        return None
-    }
-    for c in name {
-        if c < 32 || c == 127 || std.list.contains(b":*?\"<>|", c) {
+        if !filename_char(c) {
             return None
         }
+        start -= 1
+    }
+    let name = list.slice(filename, start, n)
+    if start == n || !string.is_utf8(name) {
+        return None
     }
     let end = match std.list.find_byte(name, 0, list.len(name), b'.') {
         Some(i) => clone(i),
         None => list.len(name),
     }
-    let stem = lower(std.http1.trim_ows(list.slice(name, 0, end)))
+    let raw = std.http1.trim_ows(list.slice(name, 0, end))
+    if list.len(raw) < 3 || list.len(raw) > 4 {
+        return Some(clone(name))
+    }
+    let stem = lower(raw)
     if stem == b"con"
         || stem == b"prn"
         || stem == b"aux"
