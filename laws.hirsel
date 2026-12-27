@@ -249,3 +249,74 @@ fn transfer_runs_folds_and_error_offsets() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn mailbox_validation_preserves_grammar_edges_and_limits() -> Result[(), String] {
+    for (
+        address,
+        start,
+    ) in [
+        ("alice.smith+tag@sub.example.org", 16u64),
+        ("\"a@b\\\"c\"@example.org", 9u64),
+        ("\"abc\\\\def\"@example.org", 11u64),
+        ("a@[192.0.2.1]", 2u64),
+        ("a@[IPv6:2001:db8::1]", 2u64),
+        ("a@[Example:ok]", 2u64),
+    ] {
+        if validate_mailbox(address) != Ok(start) {
+            return Error("wrong domain offset for \(address)")
+        }
+    }
+    for (
+        address,
+        at,
+    ) in [
+        ("", 0u64),
+        (".a@example.org", 0u64),
+        ("a.@example.org", 2u64),
+        ("a..b@example.org", 2u64),
+        ("a(note)@example.org", 1u64),
+        ("a@.example.org", 2u64),
+        ("a@example.org.", 14u64),
+        ("a@-example.org", 2u64),
+        ("a@example-.org", 10u64),
+        ("a@example.org-", 14u64),
+        ("a@example..org", 10u64),
+        ("a@[.]", 3u64),
+        ("a@[Example:a>b]", 12u64),
+        ("\"a\\<b\"@example.org", 3u64),
+        ("\"a\\", 3u64),
+        ("\"a\"x@example.org", 3u64),
+    ] {
+        if validate_mailbox(address) != Error(InvalidMailbox(at)) {
+            return Error("wrong mailbox error for \(address)")
+        }
+    }
+    let mut label = string.new()
+    string.push_fill(mut label, 'a', 63)
+    let local = "\(label)x"
+    let limit = "\(local)@\(label).\(label).\(string.slice(label, 0, 49)).example.org"
+    if validate_mailbox(limit) != Ok(65)
+        || validate_mailbox("x\(limit)") != Error(InvalidMailbox(254))
+        || validate_mailbox("\(local)x@example.org") != Error(InvalidMailbox(64))
+        || validate_mailbox("\(local)x.@example.org") != Error(InvalidMailbox(66))
+        || validate_mailbox("\"\(string.slice(label, 0, 62))\"@example.org") != Ok(65)
+        || validate_mailbox("\"\(label)\"@example.org") != Error(InvalidMailbox(64))
+        || validate_mailbox("a@\(label)x.example.org") != Error(InvalidMailbox(65))
+        || validate_mailbox(".é\(limit)") != Error(InvalidMailbox(254)) {
+        return Error("mailbox length boundary or error priority changed")
+    }
+    for at in [3u64, 15u64, 16u64, 17u64, 31u64, 32u64, 63u64, 64u64, 253u64] {
+        let mut prefix = ".é"
+        string.push_fill(mut prefix, 'a', at - 3)
+        if validate_mailbox(prefix) != Error(NonAsciiMailbox) {
+            return Error("syntax error masked a non-ASCII byte")
+        }
+        for bad in ["\u{0}", "\n", "\r", "<", ">"] {
+            if validate_mailbox("\(prefix)\(bad)>\r@example.org") != Error(InvalidMailbox(at)) {
+                return Error("first forbidden byte lost at offset \(at)")
+            }
+        }
+    }
+    Ok(())
+}

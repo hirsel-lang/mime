@@ -15,10 +15,17 @@ fn atom_chars(punctuation: Bytes) -> Inline[bool, 256] noalloc {
     allowed
 }
 
-const ATEXT_CHARS: Inline[bool, 256] = atom_chars(b"!#$%&'*+-/=?^_`{|}~")
+const ATEXT_LO: u64 = 0xa3ffacfa00000000
 
-fn atext(b: u8) -> bool {
-    ATEXT_CHARS[b]
+const ATEXT_HI: u64 = 0x7fffffffc7fffffe
+
+fn atext(b: u8) -> bool noalloc {
+    let mask = if b < 64 {
+        ATEXT_LO
+    } else {
+        ATEXT_HI
+    }
+    b < 128 && (mask >> int.widen(b & 63)) & 1 != 0
 }
 
 fn quoted_end(b: Bytes) -> Result[u64, MailboxError] {
@@ -30,7 +37,11 @@ fn quoted_end(b: Bytes) -> Result[u64, MailboxError] {
         if b[i] == b'\\' {
             i += 1
         }
-        if i >= list.len(b) || b[i] < 32 || b[i] >= 127 {
+        if i >= list.len(b) {
+            break
+        }
+        let x = b[i]
+        if x < 32 || x >= 127 || x == b'<' || x == b'>' {
             return Error(InvalidMailbox(i))
         }
         i += 1
@@ -107,7 +118,13 @@ fn literal(b: Bytes, start: u64) -> Result[(), MailboxError] {
         }
         for i in colon + 1 .. end - 1 {
             let x = b[i]
-            if x <= 32 || x == b'[' || x == b']' || x == b'\\' || x >= 127 {
+            if x <= 32
+                || x == b'<'
+                || x == b'>'
+                || x == b'['
+                || x == b']'
+                || x == b'\\'
+                || x >= 127 {
                 return Error(InvalidMailbox(i))
             }
         }
@@ -119,20 +136,10 @@ fn literal(b: Bytes, start: u64) -> Result[(), MailboxError] {
     }
 }
 
-/// Validates the mailbox and returns the byte offset of its domain.
-pub fn validate_mailbox(address: String) -> Result[u64, MailboxError] {
-    let b = string.as_bytes(address)
+fn mailbox_syntax(b: Bytes) -> Result[u64, MailboxError] {
     let end = list.len(b)
-    let mut high: u8 = 0
-    for i in 0u64 .. end {
-        let x = b[i]
-        high |= x
-        if x == 0 || x == 10 || x == 13 || x == b'<' || x == b'>' || i >= 254 {
-            return Error(InvalidMailbox(i))
-        }
-    }
-    if high >= 128 {
-        return Error(NonAsciiMailbox)
+    if end > 254 {
+        return Error(InvalidMailbox(254))
     }
     if end == 0 {
         return Error(InvalidMailbox(0))
@@ -158,6 +165,50 @@ pub fn validate_mailbox(address: String) -> Result[u64, MailboxError] {
         domain(b, start)?
     }
     Ok(start)
+}
+
+fn mailbox_error(b: Bytes, syntax: MailboxError) -> MailboxError {
+    let end = order.min(list.len(b), 254)
+    let mut i = 0u64
+    let mut high = 0u64
+    while end - i >= 16 {
+        let v: Simd[u8, 16] = list.lanes(b, i)
+        let forbidden = simd.eq(v, simd.splat(0u8))
+            | simd.eq(v, simd.splat(10u8))
+            | simd.eq(v, simd.splat(13u8))
+            | simd.eq(v, simd.splat(b'<'))
+            | simd.eq(v, simd.splat(b'>'))
+        let mask = simd.bitmask(forbidden)
+        if mask != 0 {
+            return InvalidMailbox(i + int.widen(int.trailing_zeros(mask)))
+        }
+        high |= simd.bitmask(v)
+        i += 16
+    }
+    for j in i .. end {
+        let x = b[j]
+        if x == 0 || x == 10 || x == 13 || x == b'<' || x == b'>' {
+            return InvalidMailbox(j)
+        }
+        high |= int.widen(x >> 7)
+    }
+    if list.len(b) > 254 {
+        return InvalidMailbox(254)
+    }
+    if high != 0 {
+        NonAsciiMailbox
+    } else {
+        syntax
+    }
+}
+
+/// Validates the mailbox and returns the byte offset of its domain.
+pub fn validate_mailbox(address: String) -> Result[u64, MailboxError] {
+    let b = string.as_bytes(address)
+    match mailbox_syntax(b) {
+        Ok(start) => Ok(start),
+        Error(error) => Error(mailbox_error(b, error)),
+    }
 }
 
 fn message_mailbox(address: String, field: Field) -> Result[u64, Error] {
