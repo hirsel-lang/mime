@@ -38,4 +38,12 @@ jobs:
         hirsel.ai/mime@1/mime/multipart_writer_refuses_collisions_and_header_injection
         hirsel.ai/mime@1/mime/nested_mixed_and_alternative_parse_one_level_at_a_time
         hirsel.ai/mime@1/mime/refuses_malformed_and_composite_attachment_types_as_unsupported
+        hirsel.ai/mime@1/mime/attachment_limits_include_base64_padding_and_line_breaks
+        hirsel.ai/mime@1/mime/byte_classification_luts_match_linear_references
+        hirsel.ai/mime@1/mime/generated_boundary_checks_fields_and_body_across_framing
+        hirsel.ai/mime@1/mime/mailbox_validation_preserves_grammar_edges_and_limits
+        hirsel.ai/mime@1/mime/multipart_clamps_speculative_lines_at_every_split
+        hirsel.ai/mime@1/mime/multipart_writer_matches_singleton_names_case_insensitively
+        hirsel.ai/mime@1/mime/transfer_octets_and_latin1_scalars
+        hirsel.ai/mime@1/mime/transfer_runs_folds_and_error_offsets
       floors: '{".": 19}'
