@@ -67,7 +67,10 @@ pub fn encodes_rfc_headers_and_chooses_the_negotiated_body_encoding() -> Result[
     }
     match build(m, false, list.len(qb) - 1) {
         Error(TooLarge(limit: n)) if n == list.len(qb) - 1 => Ok(()),
-        _ => Error("accepted an encoded message over its limit"),
+        Ok(..)
+            | Error(
+                mime.Injection(..) | mime.TooLarge(..) | mime.Unsupported(..),
+            ) => Error("accepted an encoded message over its limit"),
     }
 }
 
@@ -95,7 +98,14 @@ pub fn refuses_malformed_and_composite_attachment_types_as_unsupported() -> Resu
     ] {
         match build(with_attachment(string.from(bad)), true, 4096) {
             Error(Unsupported(AttachmentType)) => (),
-            _ => {
+            Ok(..)
+                | Error(
+                    mime.Injection(..)
+                        | mime.TooLarge(..)
+                        | mime.Unsupported(
+                            mime.SmtpUtf8 | mime.DateRange | mime.HeaderLine | mime.AttachmentType,
+                        ),
+                ) => {
                 return Error("attachment type was not refused as unsupported")
             },
         }

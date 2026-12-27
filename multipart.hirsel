@@ -117,7 +117,7 @@ fn form_tail(delimiter: Bytes, previous: MultipartTail, byte: u8) -> MultipartTa
             FormLine
         },
         FormPadding(close) => form_padding(close, byte),
-        _ => FormLine,
+        mime.FormLine | mime.FormCR(..) => FormLine,
     }
 }
 
@@ -344,7 +344,7 @@ fn read_span(
             FormSuffix => return complete_line(mut reader, false, mut parts),
             FormPadding(close) => return complete_line(mut reader, close, mut parts),
             FormCR(close) => return complete_line(mut reader, close, mut parts),
-            _ => (),
+            mime.FormLine | mime.FormPrefix(..) | mime.FormDash => (),
         }
     }
     if body {

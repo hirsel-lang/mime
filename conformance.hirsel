@@ -86,7 +86,19 @@ pub fn media_rejects_malformed_and_ambiguous_parameters() -> Result[(), String] 
     }
     match parse_media_type(b"text/plain; a=1; A=2") {
         Error(DuplicateParameter(17)) => Ok(()),
-        _ => Error("duplicate offset"),
+        Ok(..)
+            | Error(
+                mime.InvalidToken(..)
+                    | mime.InvalidSeparator(..)
+                    | mime.InvalidQuotedString(..)
+                    | mime.DuplicateParameter(..)
+                    | mime.InvalidContinuation(..)
+                    | mime.InvalidExtendedValue(..)
+                    | mime.UnsupportedCharset(..)
+                    | mime.InvalidText(..)
+                    | mime.InvalidWord(..)
+                    | mime.InvalidEscape(..),
+            ) => Error("duplicate offset"),
     }
 }
 
@@ -157,7 +169,7 @@ pub fn disposition_prefers_extended_filename_and_rejects_ambiguous_sections() ->
     }
     match safe_filename(b"C:\\folder/../safe.txt") {
         Some(name) if name == b"safe.txt" => Ok(()),
-        _ => Error("wrong basename"),
+        None | Some(..) => Error("wrong basename"),
     }
 }
 
@@ -259,6 +271,9 @@ pub fn quoted_printable_handles_transport_padding_binary_and_line_width() -> Res
     }
     match encode_quoted_printable(octets, list.len(wire) - 1) {
         Error(TooLarge(limit: _)) => Ok(()),
-        _ => Error("QP output exceeded budget"),
+        Ok(..)
+            | Error(
+                mime.Injection(..) | mime.TooLarge(..) | mime.Unsupported(..),
+            ) => Error("QP output exceeded budget"),
     }
 }

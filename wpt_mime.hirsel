@@ -219,7 +219,7 @@ pub fn every_byte_is_judged_by_its_position_in_a_media_type() -> Result[(), Stri
                     let bonus = parameter(m.parameters, b"bonus")
                     let kept = match (value, bonus) {
                         (Some(v), Some(b)) => list.len(v) == 1 && v[0] == c && b == b"x",
-                        _ => false,
+                        (None | Some(..), None | Some(..)) => false,
                     }
                     if !valid || !kept {
                         return Error("value byte \(n)")

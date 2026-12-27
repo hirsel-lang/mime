@@ -262,7 +262,7 @@ fn body(m: Message, allow: bool, limit: u64) -> Result[Part, Error] {
         let part = attachment_part(a, limit - size)
             ?=> |e| match e {
                 TooLarge(limit: _) => TooLarge(limit: limit),
-                _ => e,
+                mime.Injection(..) | mime.Unsupported(..) => e,
             }
         size += list.len(part.data)
         list.push(mut parts, take part)

@@ -154,7 +154,22 @@ pub fn multipart_refuses_truncation_header_ambiguity_and_bad_boundaries() -> Res
     ] {
         match parse_multipart(b"multipart/form-data; boundary=abc", raw, budgets()) {
             Error(InvalidDisposition) => (),
-            _ => {
+            Ok(..)
+                | Error(
+                    mime.MissingBoundary
+                        | mime.InvalidBoundary
+                        | mime.BoundaryTooLong
+                        | mime.InvalidMultipartType
+                        | mime.MissingFinalBoundary
+                        | mime.MultipartTotalLimit
+                        | mime.MultipartPartLimit
+                        | mime.MultipartHeaderLimit
+                        | mime.TooManyParts
+                        | mime.InvalidPartHeaders
+                        | mime.DuplicateHeader
+                        | mime.InvalidDisposition
+                        | mime.BoundaryCollision,
+                ) => {
                 return Error("missing or ambiguous form name")
             },
         }
@@ -170,7 +185,22 @@ pub fn multipart_refuses_truncation_header_ambiguity_and_bad_boundaries() -> Res
     let _ = multipart_reader(std.list.filled(70, b'x'), budgets()) ?=> |_| "70-byte boundary"
     match multipart_reader(std.list.filled(71, b'x'), budgets()) {
         Error(BoundaryTooLong) => Ok(()),
-        _ => Error("71-byte boundary"),
+        Ok(..)
+            | Error(
+                mime.MissingBoundary
+                    | mime.InvalidBoundary
+                    | mime.BoundaryTooLong
+                    | mime.InvalidMultipartType
+                    | mime.MissingFinalBoundary
+                    | mime.MultipartTotalLimit
+                    | mime.MultipartPartLimit
+                    | mime.MultipartHeaderLimit
+                    | mime.TooManyParts
+                    | mime.InvalidPartHeaders
+                    | mime.DuplicateHeader
+                    | mime.InvalidDisposition
+                    | mime.BoundaryCollision,
+            ) => Error("71-byte boundary"),
     }
 }
 
@@ -215,7 +245,7 @@ pub fn multipart_enforces_wire_and_payload_budgets_even_across_chunks() -> Resul
         }
         match format_multipart(b"abc", parts, small) {
             Error(e) if e == expected => (),
-            _ => {
+            Ok(..) | Error(..) => {
                 return Error("writer cap")
             },
         }
@@ -245,7 +275,22 @@ pub fn multipart_writer_refuses_collisions_and_header_injection() -> Result[(), 
         list.push(mut parts, MultipartPart(headers: list.new(), body: clone(raw)))
         match format_multipart(b"abc", parts, budgets()) {
             Error(BoundaryCollision) => (),
-            _ => {
+            Ok(..)
+                | Error(
+                    mime.MissingBoundary
+                        | mime.InvalidBoundary
+                        | mime.BoundaryTooLong
+                        | mime.InvalidMultipartType
+                        | mime.MissingFinalBoundary
+                        | mime.MultipartTotalLimit
+                        | mime.MultipartPartLimit
+                        | mime.MultipartHeaderLimit
+                        | mime.TooManyParts
+                        | mime.InvalidPartHeaders
+                        | mime.DuplicateHeader
+                        | mime.InvalidDisposition
+                        | mime.BoundaryCollision,
+                ) => {
                 return Error("boundary prefix collision")
             },
         }
@@ -256,7 +301,22 @@ pub fn multipart_writer_refuses_collisions_and_header_injection() -> Result[(), 
     list.push(mut parts, take p)
     match format_multipart(b"abc", parts, budgets()) {
         Error(InvalidPartHeaders) => Ok(()),
-        _ => Error("header injection"),
+        Ok(..)
+            | Error(
+                mime.MissingBoundary
+                    | mime.InvalidBoundary
+                    | mime.BoundaryTooLong
+                    | mime.InvalidMultipartType
+                    | mime.MissingFinalBoundary
+                    | mime.MultipartTotalLimit
+                    | mime.MultipartPartLimit
+                    | mime.MultipartHeaderLimit
+                    | mime.TooManyParts
+                    | mime.InvalidPartHeaders
+                    | mime.DuplicateHeader
+                    | mime.InvalidDisposition
+                    | mime.BoundaryCollision,
+            ) => Error("header injection"),
     }
 }
 
@@ -317,7 +377,22 @@ pub fn form_writer_preserves_generated_binary_payloads_and_exact_wire() -> Resul
     }
     match form_part(b"name\nX: bad", None, None, b"data") {
         Error(InvalidDisposition) => Ok(()),
-        _ => Error("form header injection"),
+        Ok(..)
+            | Error(
+                mime.MissingBoundary
+                    | mime.InvalidBoundary
+                    | mime.BoundaryTooLong
+                    | mime.InvalidMultipartType
+                    | mime.MissingFinalBoundary
+                    | mime.MultipartTotalLimit
+                    | mime.MultipartPartLimit
+                    | mime.MultipartHeaderLimit
+                    | mime.TooManyParts
+                    | mime.InvalidPartHeaders
+                    | mime.DuplicateHeader
+                    | mime.InvalidDisposition
+                    | mime.BoundaryCollision,
+            ) => Error("form header injection"),
     }
 }
 
@@ -379,7 +454,22 @@ pub fn multipart_writer_matches_singleton_names_case_insensitively() -> Result[(
         list.push(mut parts[0].headers, (lower(name), b"duplicate"))
         match format_multipart(b"abc", parts, budgets()) {
             Error(DuplicateHeader) => (),
-            _ => {
+            Ok(..)
+                | Error(
+                    mime.MissingBoundary
+                        | mime.InvalidBoundary
+                        | mime.BoundaryTooLong
+                        | mime.InvalidMultipartType
+                        | mime.MissingFinalBoundary
+                        | mime.MultipartTotalLimit
+                        | mime.MultipartPartLimit
+                        | mime.MultipartHeaderLimit
+                        | mime.TooManyParts
+                        | mime.InvalidPartHeaders
+                        | mime.DuplicateHeader
+                        | mime.InvalidDisposition
+                        | mime.BoundaryCollision,
+                ) => {
                 return Error("accepted a repeated singleton")
             },
         }
@@ -436,7 +526,7 @@ pub fn attachment_limits_include_base64_padding_and_line_breaks() -> Result[(), 
         }
         match attachment_part(a, size - 1) {
             Error(TooLarge(limit: l)) if l == size - 1 => (),
-            _ => {
+            Ok(..) | Error(mime.Injection(..) | mime.TooLarge(..) | mime.Unsupported(..)) => {
                 return Error("attachment crossed byte limit")
             },
         }

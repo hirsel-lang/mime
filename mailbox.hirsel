@@ -105,7 +105,7 @@ fn literal(b: Bytes, start: u64) -> Result[(), MailboxError] {
             && b[inside + 3] == b'6' {
             return match ip_literal(list.slice(b, colon + 1, end - 1)) {
                 Some(V6(..)) => Ok(()),
-                _ => Error(InvalidMailbox(colon + 1)),
+                None | Some(V4(..) | V6(..)) => Error(InvalidMailbox(colon + 1)),
             }
         }
         for i in inside .. colon {
@@ -132,7 +132,7 @@ fn literal(b: Bytes, start: u64) -> Result[(), MailboxError] {
     }
     match ip_literal(list.slice(b, inside, end - 1)) {
         Some(V4(..)) => Ok(()),
-        _ => Error(InvalidMailbox(inside)),
+        None | Some(V4(..) | V6(..)) => Error(InvalidMailbox(inside)),
     }
 }
 

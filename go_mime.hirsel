@@ -402,7 +402,7 @@ fn same_params(got: List[(Bytes, Bytes)], want: List[(Bytes, Bytes)]) -> bool {
     for (k, v) in want {
         match parameter(got, k) {
             Some(x) if x == v => {},
-            _ => return false,
+            None | Some(..) => return false,
         }
     }
     true

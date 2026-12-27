@@ -65,7 +65,7 @@ pub fn build(m: Message, allow_eight_bit: bool, limit: u64) -> Result[Encoded, E
     let part = body(m, allow_eight_bit, limit - list.len(out.data))
         ?=> |e| match e {
             TooLarge(limit: _) => TooLarge(limit: limit),
-            _ => e,
+            Injection(..) | Unsupported(..) => e,
         }
     let id = message_id(m)?
     header(mut out, b"Message-ID", string.as_bytes(id))?
