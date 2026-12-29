@@ -333,7 +333,7 @@ fn read_span(
         } else if std.list.starts_with_at(span, 0, reader.delimiter) {
             reader.tail = FormSuffix
             i = list.len(reader.delimiter)
-        } else {
+        } else if end <= int.saturating_sub(reader.limits.max_part_bytes, reader.body_bytes) {
             reader.tail = FormLine
         }
     }
@@ -394,6 +394,35 @@ fn read_span(
     Ok(())
 }
 
+// A marker at the end of a block may still be incomplete.
+fn possible_marker(block: Bytes, at: u64, delimiter: Bytes) -> bool noalloc {
+    block[at] == b'-'
+        && (
+            list.len(block) - at < list.len(delimiter)
+                || std.list.starts_with_at(block, at, delimiter)
+        )
+}
+
+fn body_stop(block: Bytes, start: u64, delimiter: Bytes) -> u64 noalloc {
+    let n = list.len(block)
+    let mut at = start
+    while let Some(i) = std.list.find_byte(block, at, n, b'-') {
+        if i > start && block[i - 1] == b'\n' && possible_marker(block, i, delimiter) {
+            return i
+        }
+        // Search for a line start when dashes are dense.
+        if i - at < 16 {
+            let Some(lf) = std.list.find_bytes(block, i, b"\n-") else {
+                return n
+            }
+            at = lf + 1
+        } else {
+            at = i + 1
+        }
+    }
+    n
+}
+
 /// Appends completed parts in wire order. Failure is sticky and leaves earlier parts available.
 pub fn multipart_feed(
     mut reader: Multipart,
@@ -411,6 +440,41 @@ pub fn multipart_feed(
     let n = list.len(block)
     let mut at = 0u64
     while at < n && reader.phase != FormClosed {
+        // Keep the incremental path for split markers and the exact byte that crosses a cap.
+        if n - at >= 128
+            && reader.phase == FormBody
+            && (
+                reader.tail == FormLine
+                    || (
+                        reader.tail == FormPrefix(0)
+                            && !possible_marker(block, at, reader.delimiter)
+                    )
+            )
+            && n - at <= int.saturating_sub(reader.limits.max_part_bytes, reader.body_bytes) {
+            let end = body_stop(block, at, reader.delimiter)
+            list.append(mut reader.part.body, list.slice(block, at, end))
+            reader.body_bytes += end - at
+            if block[end - 1] == b'\n' {
+                let cr = if end == at + 1 {
+                    reader.previous_cr
+                } else {
+                    block[end - 2] == b'\r'
+                }
+                reader.body_end = reader.body_bytes -
+                    if cr {
+                        2u64
+                    } else {
+                        1u64
+                    }
+                reader.previous_cr = false
+                reader.tail = FormPrefix(0)
+            } else {
+                reader.previous_cr = block[end - 1] == b'\r'
+                reader.tail = FormLine
+            }
+            at = end
+            continue
+        }
         let next = match std.list.find_byte(block, at, n, b'\n') {
             Some(i) => i + 1,
             None => n,
