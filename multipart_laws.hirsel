@@ -18,6 +18,158 @@ fn refuses(raw: Bytes, caps: MultipartLimits, expected: MultipartError) -> bool 
     }
 }
 
+// RFC 2046 section 5.1.1, restricted to these messages with one X field.
+// Only a whole delimiter line counts. Its preceding newline belongs to it.
+fn reference_bodies(raw: Bytes) -> Result[List[Bytes], String] {
+    let mut bodies: List[Bytes] = list.new()
+    let mut at = 0u64
+    let mut start = 0u64
+    let mut end = 0u64
+    while at < list.len(raw) {
+        let Some(lf) = std.list.find_byte(raw, at, list.len(raw), b'\n') else {
+            return Error("missing delimiter line ending")
+        }
+        let stop = if lf > at && raw[lf - 1] == b'\r' {
+            lf - 1
+        } else {
+            lf
+        }
+        let line = list.slice(raw, at, stop)
+        at = lf + 1
+        if line == b"--abc" || line == b"--abc--" {
+            if start != 0 {
+                list.push(mut bodies, clone(list.slice(raw, start, end)))
+            }
+            if line == b"--abc--" {
+                return Ok(take bodies)
+            }
+            let fields = b"X: y\r\n\r\n"
+            if !std.list.starts_with_at(raw, at, fields) {
+                return Error("expected X field")
+            }
+            at += list.len(fields)
+            start = at
+            end = at
+        } else {
+            end = stop
+        }
+    }
+    Error("missing closing delimiter")
+}
+
+fn check_chunks(
+    raw: Bytes,
+    cuts: List[u64],
+    caps: MultipartLimits,
+    expected: List[Bytes],
+    outcome: Result[(), MultipartError],
+) -> Result[(), String] {
+    let mut reader = multipart_reader(b"abc", caps) ?=> |_| "boundary"
+    let mut parts: List[MultipartPart] = list.new()
+    let mut at = 0u64
+    for end in cuts {
+        if let Error(e) = multipart_feed(mut reader, list.slice(raw, at, end), mut parts) {
+            if outcome != Error(e) {
+                return Error("unexpected refusal at \(at)..\(end)")
+            }
+            return Ok(())
+        }
+        at = end
+    }
+    if multipart_finish(take reader, mut parts) != outcome {
+        return Error("wrong result at first cut \(cuts[0]), payload cap \(caps.max_part_bytes)")
+    }
+    if let Ok(()) = outcome {
+        if list.len(parts) != list.len(expected) {
+            return Error("part count at cut \(cuts[0])")
+        }
+        for i in 0u64 .. list.len(expected) {
+            if parts[i].body != expected[i]
+                || list.len(parts[i].headers) != 1
+                || parts[i].headers[0] != (b"X", b"y") {
+                return Error("part \(i) differs at cut \(cuts[0])")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn block_splits() -> Result[(), String] {
+    let mut raw: Bytes = list.new()
+    for _ in 0u64 .. 2 {
+        list.append(mut raw, b"--abc\r\nX: y\r\n\r\n")
+        for _ in 0u64 .. 4 {
+            list.append(
+                mut raw,
+                b"-----\xff--abc--\n--ab\r\n--abcX\n--abc--!\r\n--abc \t?\n\x00tail",
+            )
+        }
+        list.append(mut raw, std.list.filled(161, b'-'))
+        list.append(mut raw, b"\r\n")
+    }
+    list.append(mut raw, b"--abc--\r\n")
+    let bodies = reference_bodies(raw)?
+    let n = list.len(raw)
+    let exact = MultipartLimits(
+        max_total_bytes: n,
+        max_parts: list.len(bodies),
+        max_header_bytes: list.len(b"X: y\r\n\r\n"),
+        max_part_bytes: list.len(bodies[0]),
+    )
+    let mut rng = std.rand.new(4567, 890)
+    for i in 0u64 .. 10 {
+        let mut caps = exact
+        let mut expected: Result[(), MultipartError] = Ok(())
+        match i {
+            0 => {
+                caps = budgets()
+            },
+            1 => (),
+            2 => {
+                caps.max_part_bytes -= 1
+                expected = Error(MultipartPartLimit)
+            },
+            3 => {
+                caps.max_part_bytes += 1
+            },
+            4 => {
+                caps.max_total_bytes -= 1
+                expected = Error(MultipartTotalLimit)
+            },
+            5 => {
+                caps.max_total_bytes += 1
+            },
+            6 => {
+                caps.max_parts -= 1
+                expected = Error(TooManyParts)
+            },
+            7 => {
+                caps.max_parts += 1
+            },
+            8 => {
+                caps.max_header_bytes -= 1
+                expected = Error(MultipartHeaderLimit)
+            },
+            _ => {
+                caps.max_header_bytes += 1
+            },
+        }
+        for cut in 0u64 .. n + 1 {
+            check_chunks(raw, [cut, n], caps, bodies, expected)?
+        }
+        for _ in 0u64 .. 128 {
+            let mut cuts: List[u64] = list.new()
+            let mut at = 0u64
+            while at < n {
+                at = std.order.min(n, at + 1 + std.rand.next(mut rng) % 192)
+                list.push(mut cuts, at)
+            }
+            check_chunks(raw, cuts, caps, bodies, expected)?
+        }
+    }
+    Ok(())
+}
+
 @test
 pub fn multipart_delimiters_preserve_binary_data_at_every_split() -> Result[(), String] {
     let raw =
@@ -53,7 +205,7 @@ pub fn multipart_delimiters_preserve_binary_data_at_every_split() -> Result[(), 
             return Error("part mismatch across split")
         }
     }
-    Ok(())
+    block_splits()
 }
 
 @test
