@@ -327,6 +327,16 @@ fn read_span(
         return Ok(())
     }
     let mut i = 0u64
+    if reader.tail == FormPrefix(0) && end >= list.len(reader.delimiter) {
+        if span[0] != reader.delimiter[0] {
+            reader.tail = FormLine
+        } else if std.list.starts_with_at(span, 0, reader.delimiter) {
+            reader.tail = FormSuffix
+            i = list.len(reader.delimiter)
+        } else {
+            reader.tail = FormLine
+        }
+    }
     while i < end && reader.tail != FormLine {
         reader.tail = form_tail(reader.delimiter, reader.tail, span[i])
         i += 1

@@ -192,33 +192,26 @@ fn line_break(b: Bytes, at: u64) -> u64 noalloc {
     }
 }
 
-fn keep_run(mut out: Bytes, mut size: u64, b: Bytes, start: u64, end: u64) {
-    if size < start && start < end {
-        list.copy_from_slice(mut out, size, list.slice(b, start, end))
-    }
-    size += end - start
-}
-
 pub fn decode_quoted_printable(b: Bytes) -> Result[Bytes, ParseError] {
     let n = list.len(b)
     if n == 0 {
         return Ok(list.new())
     }
-    let mut out = clone(b)
-    let mut size: u64 = 0
+    let mut out: Bytes = list.with_capacity(n)
     let mut start: u64 = 0
     let mut i: u64 = 0
     while i < n {
         if b[i] == b'=' {
-            keep_run(mut out, mut size, b, start, i)
+            if start < i {
+                list.append(mut out, list.slice(b, start, i))
+            }
             while n - i >= 3 && b[i] == b'=' {
                 let hi = hex_value(b[i + 1])
                 let lo = hex_value(b[i + 2])
                 if hi | lo > 15 {
                     break
                 }
-                out[size] = hi * 16 + lo
-                size += 1
+                list.push(mut out, hi * 16 + lo)
                 i += 3
             }
             start = i
@@ -252,13 +245,16 @@ pub fn decode_quoted_printable(b: Bytes) -> Result[Bytes, ParseError] {
             end -= 1
         }
         if end < stop {
-            keep_run(mut out, mut size, b, start, end)
+            if start < end {
+                list.append(mut out, list.slice(b, start, end))
+            }
             start = stop
         }
         i = stop + width
     }
-    keep_run(mut out, mut size, b, start, n)
-    list.truncate(mut out, size)
+    if start < n {
+        list.append(mut out, list.slice(b, start, n))
+    }
     Ok(take out)
 }
 
