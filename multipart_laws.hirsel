@@ -7,8 +7,24 @@ fn budgets() -> MultipartLimits {
     )
 }
 
-fn mixed(raw: Bytes, caps: MultipartLimits) -> Result[List[MultipartPart], MultipartError] {
+fn mixed(raw: Bytes, caps: MultipartLimits) -> Result[List[MultipartRange], MultipartError] {
     parse_multipart(b"multipart/mixed; boundary=abc", raw, caps)
+}
+
+fn copy_fields(raw: Bytes, part: MultipartRange) -> List[(Bytes, Bytes)] {
+    let mut fields: List[(Bytes, Bytes)] = list.new()
+    let source = MultipartHeaders(wire: view raw, fields: view part.headers)
+    for i in 0u64 .. list.len(part.headers) {
+        list.push(
+            mut fields,
+            (clone(bytes_at(raw, part.headers[i].name)), clone(header_value(source, i))),
+        )
+    }
+    take fields
+}
+
+fn body_slice(raw: Bytes, part: MultipartRange) -> View[Bytes] in raw {
+    list.slice(raw, part.body.start, part.body.end)
 }
 
 fn refuses(raw: Bytes, caps: MultipartLimits, expected: MultipartError) -> bool {
@@ -222,7 +238,7 @@ pub fn multipart_skips_preamble_epilogue_and_distinguishes_false_prefixes() -> R
         (b"--abc\n\nx\r\r\n--abc--", b"x\r"),
     ] {
         let parts = mixed(wire, budgets()) ?=> |_| "valid boundary line"
-        if list.len(parts) != 1 || parts[0].body != expected {
+        if list.len(parts) != 1 || body_slice(wire, parts[0]) != expected {
             return Error("empty part, false prefix or epilogue")
         }
     }
@@ -230,19 +246,20 @@ pub fn multipart_skips_preamble_epilogue_and_distinguishes_false_prefixes() -> R
     if list.len(empty) != 0 {
         return Error("phantom part")
     }
-    let apple = mixed(
-        b"\n--abc\nContent-Type: text/plain;\n\tcharset=US-ASCII;\n\tdelsp=yes;\n\tformat=flowed\nX-Note: first\nX-Note: second\n\nbody\n--abc--",
-        budgets(),
-    )
-        ?=> |_| "folded"
-    if list.len(apple) != 1
-        || list.len(apple[0].headers) != 3
+    let folded =
+        b"\n--abc\nContent-Type: text/plain;\n\tcharset=US-ASCII;\n\tdelsp=yes;\n\tformat=flowed\nX-Note: first\nX-Note: second\n\nbody\n--abc--"
+    let apple = mixed(folded, budgets()) ?=> |_| "folded"
+    if list.len(apple) != 1 {
+        return Error("missing part")
+    }
+    let fields = copy_fields(folded, apple[0])
+    if list.len(fields) != 3
         || !has_value(
-            apple[0].headers,
+            fields,
             b"content-TYPE",
             b"text/plain; charset=US-ASCII; delsp=yes; format=flowed",
         )
-        || apple[0].headers[2].1 != b"second" {
+        || fields[2].1 != b"second" {
         return Error("folded or repeated header")
     }
     Ok(())
@@ -253,14 +270,35 @@ pub fn nested_mixed_and_alternative_parse_one_level_at_a_time() -> Result[(), St
     let raw =
         b"--abc\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain\r\n\r\n*body*\r\n\r\n--inner\r\nContent-Type: text/html\r\n\r\n<b>body</b>\r\n\r\n--inner--\r\n--abc\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\n--abc--"
     let outer = mixed(raw, budgets()) ?=> |_| "outer"
-    if list.len(outer) != 2 || outer[1].body != b"\x89PNG" {
+    if list.len(outer) != 2 || body_slice(raw, outer[1]) != b"\x89PNG" {
         return Error("lost attachment")
     }
-    let inner = nested_parts(outer[0], budgets()) ?=> |_| "inner"
+    let inner = nested_parts(raw, outer[0], budgets()) ?=> |_| "inner"
     if list.len(inner) != 2
-        || inner[0].body != b"*body*\r\n"
-        || inner[1].body != b"<b>body</b>\r\n" {
+        || body_slice(raw, inner[0]) != b"*body*\r\n"
+        || body_slice(raw, inner[1]) != b"<b>body</b>\r\n" {
         return Error("inner contents")
+    }
+    let tree =
+        b"--abc\r\nContent-Type: multipart/mixed;\r\n boundary=b\r\n\r\n--b\nContent-Type: multipart/alternative; boundary=c\n\n--c\nX: \tleaf \t\n\n\x00\xff\n--c--\n--b--\r\n--abc--"
+    let root = mixed(tree, budgets()) ?=> |_| "root"
+    let branches = nested_parts(tree, root[0], budgets()) ?=> |_| "second level"
+    let leaves = nested_parts(tree, branches[0], budgets()) ?=> |_| "third level"
+    let Some(offset) = std.list.find_bytes(tree, 0, b"\x00\xff") else {
+        return Error("fixture")
+    }
+    if list.len(leaves) != 1
+        || leaves[0].body.start != offset
+        || leaves[0].body.end != offset + 2
+        || body_slice(tree, leaves[0]) != b"\x00\xff"
+        || !has_value(copy_fields(tree, leaves[0]), b"X", b"leaf") {
+        return Error("nested byte offsets must refer to the original message")
+    }
+    let encoded =
+        b"--abc\nContent-Type: multipart/mixed; boundary=b\nContent-Transfer-Encoding: base64\n\nLS1iLS0=\n--abc--"
+    let container = mixed(encoded, budgets()) ?=> |_| "encoded container"
+    let Error(MissingFinalBoundary) = nested_parts(encoded, container[0], budgets()) else {
+        return Error("a multipart container must be read as raw bytes")
     }
     Ok(())
 }
@@ -366,10 +404,14 @@ pub fn multipart_enforces_wire_and_payload_budgets_even_across_chunks() -> Resul
         max_part_bytes: 5,
     )
     let parts = mixed(raw, caps) ?=> |_| "exact caps"
-    if list.len(parts) != 1 || parts[0].body != b"hello" {
+    if list.len(parts) != 1 || body_slice(raw, parts[0]) != b"hello" {
         return Error("wrong body at cap")
     }
-    let wire = format_multipart(b"abc", parts, caps) ?=> |_| "writer at cap"
+    let owned = MultipartPart(
+        headers: copy_fields(raw, parts[0]),
+        body: clone(body_slice(raw, parts[0])),
+    )
+    let wire = format_multipart(b"abc", [clone(owned)], caps) ?=> |_| "writer at cap"
     if wire != raw {
         return Error("wrong framing")
     }
@@ -395,7 +437,7 @@ pub fn multipart_enforces_wire_and_payload_budgets_even_across_chunks() -> Resul
         if !refuses(raw, small, expected) {
             return Error("reader cap")
         }
-        match format_multipart(b"abc", parts, small) {
+        match format_multipart(b"abc", [clone(owned)], small) {
             Error(e) if e == expected => (),
             Ok(..) | Error(..) => {
                 return Error("writer cap")
@@ -486,14 +528,18 @@ pub fn message_builder_attachments_are_readable_as_nested_mime() -> Result[(), S
     if list.len(outer) != 1 {
         return Error("unexpected message count")
     }
-    let parts = nested_parts(outer[0], limits) ?=> |_| "message body"
+    let parts = nested_parts(envelope, outer[0], limits) ?=> |_| "message body"
     if list.len(parts) != 2
-        || parts[0].body != b"body\r\n"
-        || parts[1].body != b"eA==\r\n"
-        || !has_value(parts[1].headers, b"content-transfer-encoding", b"base64") {
+        || body_slice(envelope, parts[0]) != b"body\r\n"
+        || body_slice(envelope, parts[1]) != b"eA==\r\n"
+        || !has_value(copy_fields(envelope, parts[1]), b"content-transfer-encoding", b"base64") {
         return Error("changed attachment encoding")
     }
-    let d = part_disposition(parts[1]) ?=> |_| "attachment disposition"
+    let source = MultipartHeaders(wire: view envelope, fields: view parts[1].headers)
+    let Some(value) = find_header(source, b"Content-Disposition") else {
+        return Error("missing disposition")
+    }
+    let d = parse_content_disposition(value) ?=> |_| "attachment disposition"
     if d.kind != b"attachment"
         || !has_value(d.parameters, b"filename", string.as_bytes("résumé + 1.bin")) {
         return Error("lost attachment name")
@@ -522,7 +568,7 @@ pub fn form_writer_preserves_generated_binary_payloads_and_exact_wire() -> Resul
         }
         let decoded = parse_multipart(b"multipart/form-data; boundary=abc", wire, budgets())
             ?=> |_| "generated payload"
-        if list.len(decoded) != 1 || decoded[0].body != payload {
+        if list.len(decoded) != 1 || body_slice(wire, decoded[0]) != payload {
             return Error("binary payload changed")
         }
         list.push(mut payload, int.truncate(i * 197 + 13))
@@ -599,7 +645,7 @@ pub fn multipart_writer_matches_singleton_names_case_insensitively() -> Result[(
     list.push(mut parts, take p)
     let wire = format_multipart(b"abc", parts, budgets()) ?=> |_| "distinct headers"
     let parsed = mixed(wire, budgets()) ?=> |_| "parse headers"
-    if list.len(parsed) != 1 || parsed[0].headers != parts[0].headers {
+    if list.len(parsed) != 1 || copy_fields(wire, parsed[0]) != parts[0].headers {
         return Error("changed repeated fields")
     }
     for name in names {

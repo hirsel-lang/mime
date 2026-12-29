@@ -31,17 +31,13 @@ fn skip_ows(text: Bytes, mut at: u64) {
     }
 }
 
-fn token_char(c: u8) -> bool noalloc {
-    alnum(c) || c == b'-' || std.http1.token(c)
-}
-
 fn read_token(text: Bytes, mut at: u64) -> Result[View[Bytes], ParseError] in text {
-    if at == list.len(text) || !token_char(text[at]) {
+    if at == list.len(text) || !std.http1.token(text[at]) {
         return Error(InvalidToken(at))
     }
     let start = at
     let mut end = start + 1
-    while end < list.len(text) && token_char(text[end]) {
+    while end < list.len(text) && std.http1.token(text[end]) {
         end += 1
     }
     at = end
@@ -377,15 +373,25 @@ fn read_parameters(
     Ok(take out)
 }
 
-fn media_field(text: Bytes, mode: ParameterMode) -> Result[MediaType, ParseError] {
-    let mut at: u64 = 0
+fn media_tokens(
+    text: Bytes,
+    mut at: u64,
+) -> Result[(View[Bytes], View[Bytes]), ParseError] in text {
     skip_ows(text, mut at)
     if at == list.len(text) {
         return Error(InvalidToken(at))
     }
-    let kind = lower(read_token(text, mut at)?)
+    let kind = read_token(text, mut at)?
     expect_byte(text, mut at, b'/')?
-    let subtype = lower(read_token(text, mut at)?)
+    let subtype = read_token(text, mut at)?
+    Ok((kind, subtype))
+}
+
+fn media_field(text: Bytes, mode: ParameterMode) -> Result[MediaType, ParseError] {
+    let mut at: u64 = 0
+    let (name, sub) = media_tokens(text, mut at)?
+    let kind = lower(name)
+    let subtype = lower(sub)
     let parameters = read_parameters(text, mut at, mode)?
     Ok(MediaType(kind: take kind, subtype: take subtype, parameters: take parameters))
 }

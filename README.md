@@ -1,6 +1,6 @@
 # mime
 
-`hirsel.ai/mime@1` depends only on `std@1` and needs no capability grants.
+`hirsel.ai/mime@2` depends only on `std@1` and needs no capability grants.
 
 - `mime.build(message, allow_eight_bit, limit)` writes RFC 5322 and MIME wire bytes within the
   given byte limit. It folds headers, encodes UTF-8 header words, selects a text transfer
@@ -61,25 +61,42 @@ let limits = mime.MultipartLimits(
     max_part_bytes: 262144,
 )
 let parts = mime.parse_multipart(content_type, body, limits)?
-let wire = mime.format_multipart(b"next-boundary", parts, limits)?
+for part in parts {
+    let payload = mime.bytes_at(body, part.body)
+    let headers = mime.MultipartHeaders(wire: view body, fields: view part.headers)
+    let media = mime.find_header(headers, b"Content-Type")
+}
 ```
 
-`parse_multipart` takes the complete Content-Type field value. It requires a
-named form-data disposition on each part of a multipart/form-data message.
-Other multipart subtypes can have empty headers. Each `MultipartPart` has
-ordered `headers` and a raw binary `body`. Use `part_header(part, name)`
-for the first matching value, `part_disposition(part)` for the parsed
-disposition and `nested_parts(part, limits)` to read a nested multipart.
-Each call reads one level. Callers choose a nesting depth and aggregate
-budget. Content-Type, Content-Disposition, Content-Transfer-Encoding,
+`parse_multipart` takes the complete Content-Type field value and returns a
+`List[MultipartRange]`. Each `body` is a half-open `ByteRange` in the input.
+Keep the buffer while using the ranges. `mime.bytes_at(body, part.body)`
+borrows the slice. Use `clone` on that slice for an independent copy.
+
+Call `nested_parts(body, part, limits)` with the **original buffer** at every
+level. All offsets refer to that buffer. Each call reads one level, so the
+caller chooses the nesting depth and aggregate budget. The reader always
+scans raw bytes. RFC 2045 §6.4 allows only 7bit, 8bit and binary for multipart
+containers. A base64-encoded container with no literal delimiter returns
+`MissingFinalBoundary`. Decode transfer encodings on leaves separately.
+
+Headers are ordered. Each `HeaderRange` has a name range and a value that is
+either `Verbatim(range)` with surrounding whitespace trimmed or
+`Unfolded(bytes)` with continuations joined by a space. `header_value(headers, i)`
+borrows either form. `find_header` returns the first case-insensitive match.
+Parse its value with `parse_content_disposition` for a disposition. A form-data
+part requires a named disposition. Other multipart subtypes can have empty
+headers. Content-Type, Content-Disposition, Content-Transfer-Encoding,
 Content-Length and Content-ID are singletons. Other repeated fields are
-preserved. Folded lines are unfolded with a space.
+preserved.
 
 For streaming, start with `multipart_from_content_type(text, limits)` or
 `multipart_reader(boundary, limits)` for a raw boundary without form
 validation. Call `multipart_feed(mut reader, block, mut parts)` for each
 chunk and `multipart_finish(take reader, mut parts)` at EOF. Both append
-completed parts to a caller-owned `List[MultipartPart]`. Drain it between
+completed parts to a caller-owned `List[MultipartPart]`. Each part owns
+its headers and body. Use `part_header` and `part_disposition` on these
+parts or pass them to `format_multipart`. Drain the list between
 chunks to bound storage. Errors are sticky and previously delivered parts
 remain visible. Require successful finish before committing effects.
 Buffered parsing returns all parts only on success.
