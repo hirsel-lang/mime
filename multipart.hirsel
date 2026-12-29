@@ -231,14 +231,14 @@ fn singleton_bit(name: Bytes) -> u8 noalloc {
     }
 }
 
-fn header_line(mut reader: Multipart) -> Result[(), MultipartError] {
-    let len = list.len(reader.line)
-    let n = if len > 0 && reader.line[len - 1] == b'\r' {
+fn header_line(mut reader: Multipart, raw: Bytes) -> Result[(), MultipartError] {
+    let len = list.len(raw)
+    let n = if len > 0 && raw[len - 1] == b'\r' {
         len - 1
     } else {
         len
     }
-    let line = list.slice(reader.line, 0, n)
+    let line = list.slice(raw, 0, n)
     if n == 0 {
         if reader.form {
             check_form(reader.part)?
@@ -319,10 +319,16 @@ fn read_span(
             return Error(MultipartHeaderLimit)
         }
         reader.header_bytes += n
-        list.append(mut reader.line, list.slice(span, 0, end))
+        let line = list.slice(span, 0, end)
+        if lf && list.is_empty(reader.line) {
+            return header_line(mut reader, line)
+        }
+        list.append(mut reader.line, line)
         if lf {
-            header_line(mut reader)?
-            list.clear(mut reader.line)
+            let mut joined = replace(mut reader.line, list.new())
+            header_line(mut reader, joined)?
+            list.clear(mut joined)
+            reader.line = take joined
         }
         return Ok(())
     }
