@@ -91,7 +91,9 @@ pub fn decode_header_word(word: Bytes) -> Result[String, ParseError] {
     }
     let charset = list.slice(word, 2, end)
     let start = end + 3
-    if !is_token(charset) || start >= n - 2 || word[end + 2] != b'?' {
+    // String construction below already validates UTF-8 and reports the charset offset.
+    let utf8 = std.http1.equal_ascii(charset, b"utf-8")
+    if (!utf8 && !is_token(charset)) || start >= n - 2 || word[end + 2] != b'?' {
         return Error(InvalidWord(end))
     }
     let text = list.slice(word, start, n - 2)
@@ -128,11 +130,13 @@ pub fn decode_header_word(word: Bytes) -> Result[String, ParseError] {
             return Error(InvalidWord(end + 1))
         },
     }
-    let decoded = decode_charset(charset, take out, 2)?
-    if !std.http1.valid_field(b"x", decoded) {
+    if !utf8 {
+        out = decode_charset(charset, take out, 2)?
+    }
+    let s = string.from_utf8(take out) ?=> |_| InvalidText(2)
+    if !std.http1.valid_field(b"x", string.as_bytes(s)) {
         return Error(InvalidText(start))
     }
-    let s = string.from_utf8(take decoded) ?=> |_| InvalidText(start)
     Ok(take s)
 }
 
